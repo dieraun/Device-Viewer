@@ -434,6 +434,11 @@ impl DeviceViewerApp {
             system.os.uptime_seconds = Some(sample.uptime_seconds);
             changed = true;
         }
+        self.state.record_live_sample(
+            sample.cpu_usage_percent,
+            sample.memory_used_bytes,
+            sample.memory_total_bytes,
+        );
         // Live counters tick every second; bumping once per applied sample
         // lets the comparison cache refresh once instead of every repaint.
         if changed {

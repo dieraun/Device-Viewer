@@ -40,11 +40,60 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let temporary = temp_path(path)?;
-    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    let written = fs::write(&temporary, bytes).and_then(|()| replace_file(&temporary, path));
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Renames `temporary` over `destination`.
+///
+/// Windows rejects replacing a destination that carries the read-only
+/// attribute; older installs or backup tools can leave the config that way.
+/// Clear the flag and retry once; if the retry still fails the flag is
+/// restored so the destination is left as it was found.
+#[cfg(target_os = "windows")]
+// Windows-only code path. The lint's Unix warning (world-writable mode bits) does
+// not apply here: this clears FILE_ATTRIBUTE_READONLY so the rename can replace
+// a read-only config, and the flag is restored if the retry still fails.
+#[allow(clippy::permissions_set_readonly_false)]
+fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    match fs::rename(temporary, destination) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            let Ok(metadata) = fs::metadata(destination) else {
+                return Err(first_error);
+            };
+            let mut permissions = metadata.permissions();
+            if !permissions.readonly() {
+                return Err(first_error);
+            }
+            permissions.set_readonly(false);
+            if fs::set_permissions(destination, permissions).is_err() {
+                return Err(first_error);
+            }
+            match fs::rename(temporary, destination) {
+                Ok(()) => Ok(()),
+                Err(retry_error) => {
+                    // The read-only flag was not the blocker (for example an
+                    // ACL denial or a sharing violation). Leave the original
+                    // file in the state it was found.
+                    if let Ok(metadata) = fs::metadata(destination) {
+                        let mut original = metadata.permissions();
+                        original.set_readonly(true);
+                        let _ = fs::set_permissions(destination, original);
+                    }
+                    Err(retry_error)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    fs::rename(temporary, destination)
 }
 
 #[cfg(test)]
@@ -94,6 +143,39 @@ mod tests {
             "temporary file survived a failed write"
         );
         assert!(target.is_dir(), "original destination must be untouched");
+        fs::remove_dir_all(&directory).expect("remove scratch directory");
+    }
+
+    #[test]
+    fn atomic_write_replaces_read_only_destination() {
+        let directory = scratch("readonly");
+        let path = directory.join("config.json");
+        write_atomic(&path, b"old").expect("create file");
+        let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).expect("mark read-only");
+        assert!(
+            fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .readonly()
+        );
+
+        write_atomic(&path, b"new").expect("replace read-only destination");
+        assert_eq!(fs::read(&path).expect("read file"), b"new");
+        assert!(
+            !fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .readonly(),
+            "replacement must be writable again"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&directory)
+            .expect("list directory")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files must be cleaned up");
         fs::remove_dir_all(&directory).expect("remove scratch directory");
     }
 }

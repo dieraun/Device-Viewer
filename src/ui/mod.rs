@@ -25,9 +25,11 @@ pub mod snapshot_list;
 pub mod theme;
 pub mod widgets;
 
+use egui::RichText;
+
 use crate::device_query::{format_bytes, format_duration};
 use crate::i18n::I18n;
-use crate::state::{AppState, Page};
+use crate::state::{AppState, HistoryStats, Page};
 
 pub fn show_page(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
     // 标题由顶栏吸顶显示；这里只画当前分区的页签，再画唯一的一层滚动。
@@ -78,7 +80,7 @@ pub fn show_page(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
         });
 }
 
-fn overview(ui: &mut egui::Ui, state: &AppState, i18n: I18n) {
+fn overview(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
     let units = state.settings.units;
     let snapshot = &state.snapshot;
     let t = theme::theme(ui);
@@ -164,6 +166,156 @@ fn overview(ui: &mut egui::Ui, state: &AppState, i18n: I18n) {
         ui.add_space(theme::SPACE_2);
         widgets::hint(ui, i18n.t("overview.gpu_missing_explain"));
     }
+
+    ui.add_space(theme::SPACE_4);
+    let findings = crate::health::analyze(&state.snapshot);
+    widgets::card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(i18n.t("health.title")).strong());
+            if findings.is_empty() {
+                widgets::badge(
+                    ui,
+                    format!("{}: {}", i18n.t("health.ok_status"), i18n.t("health.ok")),
+                    widgets::BadgeKind::Ok,
+                );
+            } else {
+                let critical = findings
+                    .iter()
+                    .filter(|finding| finding.severity == crate::health::Severity::Critical)
+                    .count();
+                let warning = findings.len() - critical;
+                if critical > 0 {
+                    widgets::badge(
+                        ui,
+                        format!("{}: {critical}", i18n.t("health.critical")),
+                        widgets::BadgeKind::Error,
+                    );
+                }
+                if warning > 0 {
+                    widgets::badge(
+                        ui,
+                        format!("{}: {warning}", i18n.t("health.warning")),
+                        widgets::BadgeKind::Warning,
+                    );
+                }
+            }
+        });
+        if findings.is_empty() {
+            widgets::hint(ui, i18n.t("health.ok_hint"));
+        } else {
+            for finding in &findings {
+                let kind = if finding.severity == crate::health::Severity::Critical {
+                    widgets::BadgeKind::Error
+                } else {
+                    widgets::BadgeKind::Warning
+                };
+                ui.horizontal_wrapped(|ui| {
+                    widgets::badge(ui, i18n.t(finding.severity.label_key()), kind);
+                    ui.label(finding.message(i18n));
+                });
+            }
+        }
+    });
+
+    ui.add_space(theme::SPACE_4);
+    let cpu_history: Vec<f32> = state
+        .ui
+        .live_history
+        .iter()
+        .map(|point| point.cpu_percent)
+        .collect();
+    let memory_history: Vec<f32> = state
+        .ui
+        .live_history
+        .iter()
+        .map(|point| point.memory_percent)
+        .collect();
+    let cpu_stats = HistoryStats::from_values(cpu_history.iter().copied());
+    let memory_stats = HistoryStats::from_values(memory_history.iter().copied());
+    let mut export_csv = false;
+    widgets::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(i18n.t("overview.live_trends")).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(widgets::ghost_button(i18n.t("overview.export_csv")))
+                    .clicked()
+                {
+                    export_csv = true;
+                }
+            });
+        });
+        widgets::hint(ui, i18n.t("overview.live_trends_hint"));
+        ui.add_space(theme::SPACE_2);
+        if cpu_history.len() < 2 {
+            widgets::hint(ui, i18n.t("overview.live_collecting"));
+            return;
+        }
+        widgets::two_pane(
+            ui,
+            |ui| {
+                ui.label(RichText::new(i18n.t("nav.cpu")).strong());
+                widgets::sparkline(
+                    ui,
+                    "overview-cpu-spark",
+                    &cpu_history,
+                    100.0,
+                    widgets::SparkKind::Utilization,
+                    96.0,
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} {:.1}% · {} {:.1}% · {} {:.1}%",
+                        i18n.t("common.min"),
+                        cpu_stats.min,
+                        i18n.t("common.avg"),
+                        cpu_stats.avg,
+                        i18n.t("common.max"),
+                        cpu_stats.max
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(t.text_tertiary),
+                );
+            },
+            |ui| {
+                ui.label(RichText::new(i18n.t("overview.memory")).strong());
+                widgets::sparkline(
+                    ui,
+                    "overview-memory-spark",
+                    &memory_history,
+                    100.0,
+                    widgets::SparkKind::Memory,
+                    96.0,
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} {:.1}% · {} {:.1}% · {} {:.1}%",
+                        i18n.t("common.min"),
+                        memory_stats.min,
+                        i18n.t("common.avg"),
+                        memory_stats.avg,
+                        i18n.t("common.max"),
+                        memory_stats.max
+                    ))
+                    .size(theme::FONT_CAPTION)
+                    .color(t.text_tertiary),
+                );
+            },
+        );
+    });
+    if export_csv {
+        match state.export_live_history_csv() {
+            Ok(path) => state.ui.notify_success(format!(
+                "{}: {}",
+                i18n.t("overview.csv_saved"),
+                path.display()
+            )),
+            Err(error) => state
+                .ui
+                .notify_error(format!("{}: {error}", i18n.t("overview.csv_failed"))),
+        }
+    }
+
     ui.add_space(theme::SPACE_6);
     hairline(ui, &t);
 

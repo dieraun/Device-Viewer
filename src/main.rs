@@ -10,6 +10,7 @@ mod console;
 mod device_query;
 mod export;
 mod fs_util;
+mod health;
 mod i18n;
 mod log;
 mod state;
@@ -33,8 +34,8 @@ USAGE:
 
 OPTIONS:
     --cli                 Force the batch/CLI mode (implied by --out/--only/--snapshot).
-    --out <PATH>          Write .txt, .md/.markdown or .json, chosen from the
-                          extension; \u{22}-\u{22} writes to standard output.
+    --out <PATH>          Write .txt, .md/.markdown, .json or .html, chosen
+                          from the extension; \u{22}-\u{22} writes to standard output.
     --only <LIST>         Comma-separated modules: cpu,memory,pcie,vulkan,opengl,
                           opencl,npu,usb,storage,motherboard,display,directx,metal,
                           openvx,system,network,audio,sensors,bandwidth.
@@ -330,10 +331,13 @@ fn format_for(path: &Path) -> Result<ExportFormat, String> {
         Some("json") => Ok(ExportFormat::Json),
         Some("md") | Some("markdown") => Ok(ExportFormat::Markdown),
         Some("txt") | Some("text") => Ok(ExportFormat::Txt),
+        Some("html") | Some("htm") => Ok(ExportFormat::Html),
         Some(other) => Err(format!(
-            "cannot choose an output format from extension `{other}`; use .txt, .md or .json"
+            "cannot choose an output format from extension `{other}`; use .txt, .md, .json or .html"
         )),
-        None => Err("--out needs a file name with a .txt, .md or .json extension".to_string()),
+        None => {
+            Err("--out needs a file name with a .txt, .md, .json or .html extension".to_string())
+        }
     }
 }
 

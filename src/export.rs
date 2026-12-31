@@ -1,4 +1,4 @@
-//! Snapshot rendering for TXT, Markdown and JSON exports.
+//! Snapshot rendering for TXT, Markdown, JSON and self-contained HTML exports.
 //!
 //! Rendering is pure: it takes a [`HardwareSnapshot`] and returns a string. The
 //! GUI uses the same code for its preview and for clipboard tables, and the CLI
@@ -20,16 +20,18 @@ pub enum ExportFormat {
     Txt,
     Markdown,
     Json,
+    Html,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 3] = [Self::Txt, Self::Markdown, Self::Json];
+    pub const ALL: [Self; 4] = [Self::Txt, Self::Markdown, Self::Json, Self::Html];
 
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Txt => "txt",
             Self::Markdown => "md",
             Self::Json => "json",
+            Self::Html => "html",
         }
     }
 
@@ -38,6 +40,7 @@ impl ExportFormat {
             Self::Txt => "export.txt",
             Self::Markdown => "export.md",
             Self::Json => "export.json",
+            Self::Html => "export.html",
         }
     }
 }
@@ -52,7 +55,217 @@ pub fn render(
         ExportFormat::Json => render_json(snapshot),
         ExportFormat::Markdown => render_markdown(snapshot, i18n, units),
         ExportFormat::Txt => markdown_to_text(&render_markdown(snapshot, i18n, units)),
+        ExportFormat::Html => render_html(&render_markdown(snapshot, i18n, units), i18n),
     }
+}
+
+/// Wraps the Markdown report in a standalone, script-free HTML document.
+///
+/// All report text is escaped before any markup is emitted, so hardware names
+/// containing `<`, `>` or `&` cannot inject HTML. Styles are inline and the
+/// page has no external requests, which keeps offline and shared copies intact.
+fn render_html(markdown: &str, i18n: I18n) -> String {
+    let lang = match i18n.language() {
+        crate::i18n::Language::Chinese => "zh-CN",
+        crate::i18n::Language::English => "en",
+    };
+    let title = escape_html(i18n.t("app.title"));
+    let body = markdown_to_html(markdown);
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{HTML_STYLE}</style>\n</head>\n<body>\n<main class=\"report\">\n{body}</main>\n</body>\n</html>\n"
+    )
+}
+
+const HTML_STYLE: &str = r#"
+:root {
+  color-scheme: light dark;
+  --bg: #f5f7fb;
+  --card: #ffffff;
+  --text: #172033;
+  --muted: #5b667a;
+  --border: #dfe5ef;
+  --accent: #2563eb;
+  --row: #f8faff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1420;
+    --card: #171e2e;
+    --text: #e8edf7;
+    --muted: #9aa7bd;
+    --border: #2a3448;
+    --accent: #7aa7ff;
+    --row: #1d2639;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 32px 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 "Inter", "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+.report {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 32px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+}
+h1 { margin: 0 0 20px; font-size: 28px; letter-spacing: -0.02em; }
+h2 {
+  margin: 32px 0 12px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+  font-size: 20px;
+  color: var(--accent);
+}
+h3 { margin: 22px 0 8px; font-size: 16px; }
+p { margin: 8px 0; }
+ul { margin: 8px 0 18px; padding-left: 22px; color: var(--muted); }
+li { margin: 3px 0; }
+table {
+  width: 100%;
+  margin: 10px 0 20px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+th, td {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+th { background: var(--row); font-weight: 600; }
+tbody tr:nth-child(even) { background: var(--row); }
+td:first-child { color: var(--muted); }
+@media print {
+  body { padding: 0; background: #fff; color: #000; }
+  .report { max-width: none; padding: 0; border: 0; box-shadow: none; }
+  h2 { break-after: avoid; }
+  table, tr { break-inside: avoid; }
+}
+"#;
+
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn inline_html(value: &str) -> String {
+    // Report cells are plain text; escaping is the only transformation so
+    // characters such as `*`, `**` or backticks in hardware names reach the
+    // reader unchanged and can never be interpreted as markup.
+    escape_html(value.trim())
+}
+
+fn markdown_to_html(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut output = String::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].trim();
+        if line.is_empty() {
+            index += 1;
+            continue;
+        }
+        if line.starts_with('|') {
+            // Gather the whole contiguous table; the second line is usually
+            // the --- separator and is skipped when rendering.
+            let mut table: Vec<&str> = Vec::new();
+            while index < lines.len() && lines[index].trim().starts_with('|') {
+                table.push(lines[index].trim());
+                index += 1;
+            }
+            output.push_str("<table>");
+            let mut header_done = false;
+            for (row_index, row) in table.into_iter().enumerate() {
+                let cells = split_table_row(row);
+                // Only the second source row is the Markdown header separator.
+                // A later data row made entirely of dashes is real content.
+                if row_index == 1
+                    && cells.iter().all(|cell| {
+                        let trimmed = cell.trim_matches(':');
+                        !trimmed.is_empty() && trimmed.chars().all(|c| c == '-')
+                    })
+                {
+                    continue;
+                }
+                if !header_done {
+                    output.push_str("<thead><tr>");
+                    for cell in &cells {
+                        output.push_str("<th>");
+                        output.push_str(&inline_html(cell));
+                        output.push_str("</th>");
+                    }
+                    output.push_str("</tr></thead><tbody>");
+                    header_done = true;
+                } else {
+                    output.push_str("<tr>");
+                    for cell in &cells {
+                        output.push_str("<td>");
+                        output.push_str(&inline_html(cell));
+                        output.push_str("</td>");
+                    }
+                    output.push_str("</tr>");
+                }
+            }
+            if header_done {
+                output.push_str("</tbody>");
+            }
+            output.push_str("</table>\n");
+            continue;
+        }
+        let heading_level = line
+            .chars()
+            .take_while(|character| *character == '#')
+            .count();
+        if heading_level > 0 {
+            let level = heading_level.clamp(1, 6);
+            let text = line.trim_start_matches('#').trim();
+            output.push_str("<h");
+            output.push_str(&level.to_string());
+            output.push('>');
+            output.push_str(&inline_html(text));
+            output.push_str("</h");
+            output.push_str(&level.to_string());
+            output.push_str(">\n");
+            index += 1;
+            continue;
+        }
+        if line.starts_with("- ") {
+            output.push_str("<ul>\n");
+            while index < lines.len()
+                && let Some(item) = lines[index].trim().strip_prefix("- ")
+            {
+                output.push_str("<li>");
+                output.push_str(&inline_html(item));
+                output.push_str("</li>\n");
+                index += 1;
+            }
+            output.push_str("</ul>\n");
+            continue;
+        }
+        output.push_str("<p>");
+        output.push_str(&inline_html(line));
+        output.push_str("</p>\n");
+        index += 1;
+    }
+    output
 }
 
 /// Serializes a snapshot as JSON after normalizing non-finite numbers.
@@ -139,6 +352,30 @@ fn render_markdown(snapshot: &HardwareSnapshot, i18n: I18n, units: UnitSystem) -
         i18n.t("app.errors"),
         snapshot.error_count()
     );
+
+    let findings = crate::health::analyze(snapshot);
+    let _ = writeln!(output, "## {}\n", i18n.t("health.title"));
+    let rows: Vec<Vec<String>> = if findings.is_empty() {
+        vec![vec![
+            i18n.t("health.ok_status").to_string(),
+            i18n.t("health.ok").to_string(),
+        ]]
+    } else {
+        findings
+            .iter()
+            .map(|finding| {
+                vec![
+                    i18n.t(finding.severity.label_key()).to_string(),
+                    finding.message(i18n),
+                ]
+            })
+            .collect()
+    };
+    output.push_str(&markdown_table(
+        &[i18n.t("common.status"), i18n.t("common.detail")],
+        &rows,
+    ));
+    output.push('\n');
 
     if let Some(cpu) = &snapshot.cpu {
         let _ = writeln!(output, "## {}\n", i18n.t("nav.cpu"));
@@ -1115,5 +1352,55 @@ mod tests {
         assert!(cpu.global_usage_percent.is_finite());
         assert!(cpu.cores[0].usage_percent.is_finite());
         assert!(cpu.load_average.is_none());
+    }
+
+    #[test]
+    fn html_export_is_standalone_and_escapes_markup() {
+        let snapshot = HardwareSnapshot {
+            cpu: Some(crate::device_query::cpu::CpuInfo {
+                brand: "<script>alert(&x)</script>".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let i18n = I18n::new(crate::i18n::Language::Chinese);
+        let html = render(&snapshot, ExportFormat::Html, i18n, UnitSystem::Binary);
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains("lang=\"zh-CN\""));
+        assert!(html.contains("<table>"));
+        assert!(html.contains("&lt;script&gt;alert(&amp;x)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert"));
+        assert!(!html.contains("http://") && !html.contains("https://"));
+    }
+
+    #[test]
+    fn html_tables_keep_cells_and_skip_separator_rows() {
+        let markdown = "| 设备 | 说明 |\n| --- | --- |\n| A\\|B | <x> |\n";
+        let html = markdown_to_html(markdown);
+        assert!(html.contains("<th>设备</th><th>说明</th>"));
+        assert!(html.contains("<td>A|B</td><td>&lt;x&gt;</td>"));
+        assert!(!html.contains("---"));
+        assert!(!html.contains("<td>|"));
+    }
+
+    #[test]
+    fn html_tables_only_skip_the_header_separator_and_keep_plain_cells() {
+        let markdown = "| A | B |\n| --- | --- |\n| --- | --- |\n| a**b | `x` |\n";
+        let html = markdown_to_html(markdown);
+        assert_eq!(html.matches("<table>").count(), 1);
+        assert!(html.contains("<thead><tr><th>A</th><th>B</th></tr></thead><tbody>"));
+        assert!(html.contains("<tr><td>---</td><td>---</td></tr>"));
+        assert!(html.contains("<tr><td>a**b</td><td>`x`</td></tr>"));
+        assert_eq!(
+            html.matches("<tr>").count(),
+            3,
+            "header + two data rows: {html}"
+        );
+    }
+
+    #[test]
+    fn html_export_supports_every_format_extension() {
+        assert_eq!(ExportFormat::Html.extension(), "html");
+        assert_eq!(ExportFormat::ALL.len(), 4);
     }
 }

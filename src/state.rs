@@ -22,6 +22,7 @@ pub const CONFIG_FILE: &str = "device-viewer.json";
 pub const LOG_FILE: &str = "device-viewer.log";
 pub const SCHEMA_VERSION: u32 = 1;
 pub const GPU_HISTORY_LEN: usize = 120;
+pub const LIVE_HISTORY_LEN: usize = 120;
 
 /// Disambiguates snapshots created in the same millisecond.
 static SNAPSHOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -340,8 +341,51 @@ const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 /// At most this many toasts are kept; the oldest is dropped first.
 const TOAST_LIMIT: usize = 3;
 
+/// One point of the session-wide live trend kept for the overview page.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LiveSamplePoint {
+    pub timestamp_ms: u64,
+    pub cpu_percent: f32,
+    pub memory_percent: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HistoryStats {
+    pub min: f32,
+    pub avg: f32,
+    pub max: f32,
+}
+
+impl HistoryStats {
+    pub fn from_values(values: impl IntoIterator<Item = f32>) -> Self {
+        let mut count = 0usize;
+        let mut sum = 0.0f64;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for value in values {
+            if !value.is_finite() {
+                continue;
+            }
+            count += 1;
+            sum += value as f64;
+            min = min.min(value);
+            max = max.max(value);
+        }
+        if count == 0 {
+            return Self::default();
+        }
+        Self {
+            min,
+            avg: (sum / count as f64) as f32,
+            max,
+        }
+    }
+}
+
 pub struct UiState {
     pub gpu_history: VecDeque<GpuSample>,
+    /// CPU and memory percentages sampled once per second on the live thread.
+    pub live_history: VecDeque<LiveSamplePoint>,
     pub request_refresh: bool,
     pub permission_notice_open: bool,
     pub selected_vulkan_device: usize,
@@ -374,6 +418,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             gpu_history: VecDeque::with_capacity(GPU_HISTORY_LEN),
+            live_history: VecDeque::with_capacity(LIVE_HISTORY_LEN),
             request_refresh: false,
             permission_notice_open: true,
             selected_vulkan_device: 0,
@@ -481,6 +526,10 @@ pub struct AppState {
     pub exports_dir: PathBuf,
     dirty: bool,
     last_save: Instant,
+    /// Current save retry interval; grows exponentially after a write failure.
+    save_retry_delay: Duration,
+    /// Last write error, used to avoid logging the same failure every retry.
+    last_save_error: Option<String>,
 }
 
 impl AppState {
@@ -508,6 +557,8 @@ impl AppState {
             exports_dir: exports_dir(portable),
             dirty: portable_override,
             last_save: Instant::now(),
+            save_retry_delay: Duration::from_millis(1200),
+            last_save_error: None,
         };
         state.refresh_snapshots();
         state
@@ -515,6 +566,63 @@ impl AppState {
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    /// Records one live CPU/memory reading, sanitizing driver glitches and
+    /// keeping only the rolling window displayed on the overview page.
+    pub fn record_live_sample(
+        &mut self,
+        cpu_percent: f32,
+        memory_used_bytes: u64,
+        memory_total_bytes: u64,
+    ) {
+        let sanitize = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 100.0)
+            } else {
+                0.0
+            }
+        };
+        let memory_percent = if memory_total_bytes == 0 {
+            0.0
+        } else {
+            (memory_used_bytes as f64 / memory_total_bytes as f64 * 100.0) as f32
+        };
+        self.ui.live_history.push_back(LiveSamplePoint {
+            timestamp_ms: now_ms(),
+            cpu_percent: sanitize(cpu_percent),
+            memory_percent: sanitize(memory_percent),
+        });
+        while self.ui.live_history.len() > LIVE_HISTORY_LEN {
+            self.ui.live_history.pop_front();
+        }
+    }
+
+    /// Writes the in-memory live trend to a CSV file in the exports directory.
+    pub fn export_live_history_csv(&self) -> std::io::Result<PathBuf> {
+        use std::fmt::Write as _;
+        let mut csv = String::from("timestamp_ms,cpu_percent,memory_percent\n");
+        for point in &self.ui.live_history {
+            let _ = writeln!(
+                csv,
+                "{},{:.2},{:.2}",
+                point.timestamp_ms, point.cpu_percent, point.memory_percent
+            );
+        }
+        let timestamp = now_ms();
+        let mut path = self
+            .exports_dir
+            .join(format!("device-viewer-live-{timestamp}.csv"));
+        // Two exports in the same millisecond must not overwrite each other.
+        let mut suffix = 1u32;
+        while path.exists() {
+            path = self
+                .exports_dir
+                .join(format!("device-viewer-live-{timestamp}-{suffix}.csv"));
+            suffix += 1;
+        }
+        crate::fs_util::write_atomic(&path, csv.as_bytes())?;
+        Ok(path)
     }
 
     /// Invalidates every cached view derived from the current snapshot.
@@ -531,8 +639,21 @@ impl AppState {
     }
 
     pub fn save_if_due(&mut self) {
-        if self.dirty && self.last_save.elapsed() >= Duration::from_millis(1200) {
+        if self.dirty && self.last_save.elapsed() >= self.save_retry_delay {
             self.save_config();
+        }
+    }
+
+    /// Records a failed save without busy-looping or flooding the log.
+    ///
+    /// `last_save` is advanced even on failure so the next call waits for the
+    /// growing backoff; the error message is logged once per distinct failure.
+    fn note_save_failure(&mut self, message: String) {
+        self.last_save = Instant::now();
+        self.save_retry_delay = (self.save_retry_delay * 2).min(Duration::from_secs(60));
+        if self.last_save_error.as_deref() != Some(message.as_str()) {
+            crate::log::warn(message.clone());
+            self.last_save_error = Some(message);
         }
     }
 
@@ -542,9 +663,6 @@ impl AppState {
             settings: self.settings.clone(),
             snapshots: self.snapshots.clone(),
         };
-        if let Some(parent) = self.config_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         match serde_json::to_vec_pretty(&config) {
             Ok(bytes) => {
                 // 同目录临时文件 + rename：崩溃或断电不会留下被截断的配置。
@@ -552,6 +670,8 @@ impl AppState {
                     Ok(()) => {
                         self.dirty = false;
                         self.last_save = Instant::now();
+                        self.save_retry_delay = Duration::from_millis(1200);
+                        self.last_save_error = None;
                         // Labels and tags travel with the snapshot file, so a
                         // portable-mode switch cannot lose them.
                         for entry in &self.snapshots {
@@ -559,14 +679,15 @@ impl AppState {
                         }
                     }
                     Err(error) => {
-                        crate::log::warn(format!(
-                            "could not write {}: {error}",
-                            self.config_path.display()
-                        ));
+                        let message =
+                            format!("could not write {}: {error}", self.config_path.display());
+                        self.note_save_failure(message);
                     }
                 }
             }
-            Err(error) => crate::log::warn(format!("could not serialize configuration: {error}")),
+            Err(error) => {
+                self.note_save_failure(format!("could not serialize configuration: {error}"))
+            }
         }
     }
 
@@ -1664,6 +1785,8 @@ mod tests {
             exports_dir: dir.join("exports"),
             dirty: false,
             last_save: Instant::now(),
+            save_retry_delay: Duration::from_millis(1200),
+            last_save_error: None,
         }
     }
 
@@ -1695,6 +1818,36 @@ mod tests {
             !state.config_path.with_extension("json.tmp").exists(),
             "temporary file must not survive a successful save"
         );
+        fs::remove_dir_all(&dir).expect("clean scratch directory");
+    }
+
+    #[test]
+    fn failed_saves_back_off_and_reset_after_success() {
+        let dir = scratch_dir("save-backoff");
+        let mut state = scratch_state(&dir);
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).expect("create blocked target");
+        state.config_path = blocked;
+        state.dirty = true;
+
+        state.save_config();
+        assert!(state.dirty, "failed save must keep the pending change");
+        assert_eq!(state.save_retry_delay, Duration::from_millis(2400));
+        let first_error = state.last_save_error.clone().expect("failure is recorded");
+
+        state.save_config();
+        assert_eq!(
+            state.save_retry_delay,
+            Duration::from_millis(4800),
+            "consecutive failures must grow the retry interval"
+        );
+        assert_eq!(state.last_save_error.as_deref(), Some(first_error.as_str()));
+
+        state.config_path = dir.join("recovered.json");
+        state.save_config();
+        assert!(!state.dirty, "a successful save clears the pending change");
+        assert_eq!(state.save_retry_delay, Duration::from_millis(1200));
+        assert!(state.last_save_error.is_none());
         fs::remove_dir_all(&dir).expect("clean scratch directory");
     }
 
@@ -1840,6 +1993,52 @@ mod tests {
                 .flatten()
                 .any(|item| item.file_name().to_string_lossy().ends_with(".tmp")),
             "snapshot save must not leave a temporary file"
+        );
+        fs::remove_dir_all(&dir).expect("clean scratch directory");
+    }
+
+    #[test]
+    fn live_history_is_bounded_and_sanitized() {
+        let dir = scratch_dir("live-history");
+        let mut state = scratch_state(&dir);
+        for index in 0..(LIVE_HISTORY_LEN + 5) {
+            state.record_live_sample(index as f32, 50, 100);
+        }
+        assert_eq!(state.ui.live_history.len(), LIVE_HISTORY_LEN);
+        assert_eq!(state.ui.live_history.front().unwrap().cpu_percent, 5.0);
+        assert_eq!(state.ui.live_history.back().unwrap().cpu_percent, 100.0);
+
+        state.ui.live_history.clear();
+        state.record_live_sample(f32::NAN, 1, 0);
+        let point = state.ui.live_history.back().unwrap();
+        assert_eq!(point.cpu_percent, 0.0);
+        assert_eq!(point.memory_percent, 0.0);
+
+        let stats = HistoryStats::from_values(state.ui.live_history.iter().map(|p| p.cpu_percent));
+        assert_eq!(stats.max, 0.0);
+        fs::remove_dir_all(&dir).expect("clean scratch directory");
+    }
+
+    #[test]
+    fn live_history_csv_export_contains_samples() {
+        let dir = scratch_dir("live-export");
+        let mut state = scratch_state(&dir);
+        state.record_live_sample(12.5, 25, 100);
+        state.record_live_sample(50.0, 50, 100);
+        let path = state.export_live_history_csv().expect("write csv");
+        let content = fs::read_to_string(&path).expect("read csv");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines[0], "timestamp_ms,cpu_percent,memory_percent");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].ends_with(",12.50,25.00"));
+        assert!(lines[2].ends_with(",50.00,50.00"));
+
+        let second = state.export_live_history_csv().expect("second export");
+        assert_ne!(path, second, "consecutive exports must use distinct names");
+        assert!(second.exists());
+        assert_eq!(
+            fs::read_to_string(&path).expect("first export kept"),
+            content
         );
         fs::remove_dir_all(&dir).expect("clean scratch directory");
     }

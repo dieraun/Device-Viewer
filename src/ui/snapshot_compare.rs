@@ -230,14 +230,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
 
     ui.add_space(theme::SPACE_4);
     if visible.is_empty() {
-        widgets::empty_state(
-            ui,
-            t,
-            theme::Icon::Check,
-            i18n.t("compare.identical"),
-            i18n.t("compare.no_changes"),
-            None,
-        );
+        // An active kind/text filter can hide every row even though the two
+        // snapshots differ; do not claim they are identical in that case.
+        let (icon, title, hint) = if rows.is_empty() {
+            (
+                theme::Icon::Check,
+                i18n.t("compare.identical"),
+                i18n.t("compare.no_changes"),
+            )
+        } else {
+            (
+                theme::Icon::Search,
+                i18n.t("compare.no_matches"),
+                i18n.t("compare.no_matches_hint"),
+            )
+        };
+        widgets::empty_state(ui, t, icon, title, hint, None);
         return;
     }
 

@@ -152,6 +152,7 @@ fn query_nvidia_temperatures(info: &mut SensorsInfo) {
         return;
     }
     let text = String::from_utf8_lossy(&output.stdout);
+    let mut seen = std::collections::HashMap::<String, usize>::new();
     for line in text.lines() {
         let Some((name, temperature)) = line.rsplit_once(',') else {
             continue;
@@ -159,9 +160,19 @@ fn query_nvidia_temperatures(info: &mut SensorsInfo) {
         let Ok(value) = temperature.trim().parse::<f32>() else {
             continue;
         };
+        let base = name.trim().to_string();
+        let count = seen.entry(base.clone()).or_insert(0);
+        *count += 1;
+        // 同型号多卡时 nvidia-smi 输出的名字完全相同；编号避免后续去重
+        // 把两张真实存在的显卡合并成一条。
+        let label = if *count == 1 {
+            base
+        } else {
+            format!("{base} #{}", *count)
+        };
         info.temperatures.push(TemperatureSensor {
             kind: "gpu".to_string(),
-            label: name.trim().to_string(),
+            label,
             celsius: value,
             max_celsius: None,
             critical_celsius: None,
@@ -315,18 +326,62 @@ mod linux {
     }
 }
 
-/// `nvidia-smi` and `sysinfo` label the same GPU differently, so the plain
-/// `(kind, label)` comparison below cannot merge them. Two readings of the same
-/// card agree within a degree, so use that as the identity and keep the more
-/// descriptive label.
+#[cfg(feature = "sensors")]
+fn normalized_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// A generic label (for example sysinfo's `GPU` or hwmon's `amdgpu`) may name
+/// the same card that `nvidia-smi` reports under its full model name.
+#[cfg(feature = "sensors")]
+fn is_generic_gpu_label(label: &str) -> bool {
+    matches!(
+        label,
+        "gpu"
+            | "gpu 0"
+            | "gpu 1"
+            | "gpu0"
+            | "gpu1"
+            | "nvidia gpu"
+            | "amdgpu"
+            | "nouveau"
+            | "radeon"
+            | "intel"
+            | "i915"
+            | "xe"
+            | "temperature"
+    ) || label.starts_with("hwmon")
+}
+
+#[cfg(feature = "sensors")]
+fn gpu_labels_compatible(left: &str, right: &str) -> bool {
+    let left = normalized_label(left);
+    let right = normalized_label(right);
+    left == right
+        || left.contains(&right)
+        || right.contains(&left)
+        || is_generic_gpu_label(&left)
+        || is_generic_gpu_label(&right)
+}
+
+/// `nvidia-smi` and `sysinfo` label the same GPU differently. Merge only when
+/// one label is generic or one contains the other, and only when readings are
+/// within one degree; two distinct GPU models at the same temperature must
+/// both remain visible.
 #[cfg(feature = "sensors")]
 fn merge_gpu_readings(info: &mut SensorsInfo) {
     let mut merged: Vec<TemperatureSensor> = Vec::with_capacity(info.temperatures.len());
     for sensor in info.temperatures.drain(..) {
         if sensor.kind == "gpu"
-            && let Some(existing) = merged
-                .iter_mut()
-                .find(|other| other.kind == "gpu" && (other.celsius - sensor.celsius).abs() <= 1.0)
+            && let Some(existing) = merged.iter_mut().find(|other| {
+                other.kind == "gpu"
+                    && (other.celsius - sensor.celsius).abs() <= 1.0
+                    && gpu_labels_compatible(&other.label, &sensor.label)
+            })
         {
             if existing.label.len() < sensor.label.len() {
                 existing.label = sensor.label;
@@ -341,10 +396,28 @@ fn merge_gpu_readings(info: &mut SensorsInfo) {
 #[cfg(feature = "sensors")]
 fn deduplicate(info: &mut SensorsInfo) {
     merge_gpu_readings(info);
-    info.temperatures
-        .sort_by(|left, right| (&left.kind, &left.label).cmp(&(&right.kind, &right.label)));
-    info.temperatures
-        .dedup_by(|left, right| left.kind == right.kind && left.label == right.label);
+    info.temperatures.sort_by(|left, right| {
+        (&left.kind, &left.label)
+            .cmp(&(&right.kind, &right.label))
+            .then_with(|| {
+                left.celsius
+                    .partial_cmp(&right.celsius)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    // 同名多卡温度可能不同，只去掉同名且读数几乎一致的重复项。
+    let mut deduped: Vec<TemperatureSensor> = Vec::with_capacity(info.temperatures.len());
+    for sensor in info.temperatures.drain(..) {
+        if let Some(existing) = deduped.last()
+            && existing.kind == sensor.kind
+            && existing.label == sensor.label
+            && (existing.celsius - sensor.celsius).abs() <= 1.0
+        {
+            continue;
+        }
+        deduped.push(sensor);
+    }
+    info.temperatures = deduped;
     info.fans
         .sort_by(|left, right| left.label.cmp(&right.label));
     info.fans.dedup_by(|left, right| left.label == right.label);
@@ -352,4 +425,56 @@ fn deduplicate(info: &mut SensorsInfo) {
         .sort_by(|left, right| left.label.cmp(&right.label));
     info.voltages
         .dedup_by(|left, right| left.label == right.label);
+}
+
+#[cfg(all(test, feature = "sensors"))]
+mod merge_tests {
+    use super::*;
+
+    fn gpu(label: &str, celsius: f32) -> TemperatureSensor {
+        TemperatureSensor {
+            kind: "gpu".to_string(),
+            label: label.to_string(),
+            celsius,
+            max_celsius: None,
+            critical_celsius: None,
+        }
+    }
+
+    #[test]
+    fn distinct_gpu_models_stay_separate_at_the_same_temperature() {
+        let mut info = SensorsInfo {
+            temperatures: vec![
+                gpu("NVIDIA GeForce RTX 3060", 55.0),
+                gpu("NVIDIA GeForce RTX 4070", 55.0),
+            ],
+            ..SensorsInfo::default()
+        };
+        deduplicate(&mut info);
+        assert_eq!(info.temperatures.len(), 2);
+    }
+
+    #[test]
+    fn generic_gpu_label_merges_into_named_card() {
+        let mut info = SensorsInfo {
+            temperatures: vec![gpu("NVIDIA GeForce RTX 3060", 55.0), gpu("GPU", 55.4)],
+            ..SensorsInfo::default()
+        };
+        deduplicate(&mut info);
+        assert_eq!(info.temperatures.len(), 1);
+        assert_eq!(info.temperatures[0].label, "NVIDIA GeForce RTX 3060");
+    }
+
+    #[test]
+    fn same_model_multi_gpu_with_different_temperatures_is_preserved() {
+        let mut info = SensorsInfo {
+            temperatures: vec![
+                gpu("NVIDIA GeForce RTX 4090", 50.0),
+                gpu("NVIDIA GeForce RTX 4090", 70.0),
+            ],
+            ..SensorsInfo::default()
+        };
+        deduplicate(&mut info);
+        assert_eq!(info.temperatures.len(), 2);
+    }
 }

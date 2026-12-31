@@ -143,6 +143,10 @@ impl I18n {
         }
     }
 
+    pub fn language(self) -> Language {
+        self.language
+    }
+
     pub fn t(self, key: &'static str) -> &'static str {
         match lookup().get(key) {
             Some((en, zh)) => match self.language {
@@ -188,32 +192,15 @@ pub enum FontStatus {
     CustomMissing,
 }
 
-/// Installs the UI font stack: the user's font when configured, Inter when
-/// present on the system, egui's bundled default otherwise, plus a CJK-capable
-/// fallback. Best effort: a missing font only affects glyph coverage, never
-/// startup.
-pub fn install_fonts(ctx: &egui::Context, custom: Option<&str>) -> FontStatus {
-    let ui_candidates: &[&str] = if cfg!(target_os = "windows") {
-        &[
-            r"C:\Windows\Fonts\Inter-Regular.ttf",
-            r"C:\Windows\Fonts\Inter.ttf",
-            // 没有 Inter 时退回系统 UI 字体：Segoe UI 负责西文，中文仍由下面的
-            // 微软雅黑兜底，这才是 Windows 上看起来"原生"的组合。
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\msyh.ttc",
-        ]
-    } else if cfg!(target_os = "macos") {
-        &[
-            "/Library/Fonts/Inter.ttf",
-            "/System/Library/Fonts/Inter.ttf",
-        ]
-    } else {
-        &[
-            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-            "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
-            "/usr/share/fonts/Inter/Inter-Regular.ttf",
-        ]
-    };
+/// 内置界面字体：Inter Medium，保证 Windows/macOS/Linux 的西文观感一致，
+/// 不再依赖系统是否安装 Inter 或旧版 Segoe UI。
+const BUNDLED_UI_FONT: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+/// 内置等宽数字字体：JetBrains Mono Medium，用于仪表盘大数字、代码与日志。
+const BUNDLED_MONO_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+const UI_FONT_NAME: &str = "device-viewer-inter";
+const MONO_FONT_NAME: &str = "device-viewer-jetbrains-mono";
+
+fn build_fonts(custom: Option<&str>) -> (egui::FontDefinitions, FontStatus) {
     let cjk_candidates: &[&str] = if cfg!(target_os = "windows") {
         &[
             r"C:\Windows\Fonts\msyh.ttc",
@@ -224,6 +211,7 @@ pub fn install_fonts(ctx: &egui::Context, custom: Option<&str>) -> FontStatus {
     } else if cfg!(target_os = "macos") {
         &[
             "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/SFNS.ttf",
             "/System/Library/Fonts/Hiragino Sans GB.ttc",
             "/Library/Fonts/Arial Unicode.ttf",
         ]
@@ -244,29 +232,38 @@ pub fn install_fonts(ctx: &egui::Context, custom: Option<&str>) -> FontStatus {
         (Some(_), Some(_)) => FontStatus::CustomLoaded,
         (Some(_), None) => FontStatus::CustomMissing,
     };
-    // 用户字体优先；没配置或读不到时才退回系统候选（Inter）。
-    let ui_bytes = custom_bytes.or_else(|| {
-        ui_candidates
-            .iter()
-            .find_map(|path| std::fs::read(Path::new(path)).ok())
-    });
-    if let Some(bytes) = ui_bytes {
-        let name = if status == FontStatus::CustomLoaded {
-            "device-viewer-custom"
-        } else {
-            "device-viewer-ui"
-        }
-        .to_owned();
+
+    // 内置字体始终可用，用户字体只在成功读取时插入到最前面。
+    fonts.font_data.insert(
+        UI_FONT_NAME.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(BUNDLED_UI_FONT)),
+    );
+    let proportional = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
+    proportional.insert(0, UI_FONT_NAME.to_owned());
+    if let (FontStatus::CustomLoaded, Some(bytes)) = (status, custom_bytes) {
+        let name = "device-viewer-custom".to_owned();
         fonts.font_data.insert(
             name.clone(),
             std::sync::Arc::new(egui::FontData::from_owned(bytes)),
         );
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, name);
+        proportional.insert(0, name);
     }
+
+    // 等宽族第一位换成 JetBrains Mono：主题里的 numeral_font 以及开发页代码
+    // 片段都走 Monospace，大号指标数字因此拥有清晰、稳定的字形。
+    fonts.font_data.insert(
+        MONO_FONT_NAME.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(BUNDLED_MONO_FONT)),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, MONO_FONT_NAME.to_owned());
+
     if let Some(bytes) = cjk_candidates
         .iter()
         .find_map(|path| std::fs::read(Path::new(path)).ok())
@@ -281,6 +278,15 @@ pub fn install_fonts(ctx: &egui::Context, custom: Option<&str>) -> FontStatus {
         }
         CJK_AVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    (fonts, status)
+}
+
+/// Installs the UI font stack: bundled Inter for Latin UI text, bundled
+/// JetBrains Mono for numerals and code, the user's font when configured, plus
+/// a system CJK fallback. Missing fonts degrade gracefully and never abort
+/// startup.
+pub fn install_fonts(ctx: &egui::Context, custom: Option<&str>) -> FontStatus {
+    let (fonts, status) = build_fonts(custom);
     ctx.set_fonts(fonts);
     status
 }
@@ -618,6 +624,8 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("common.runtime", "Runtime", "运行时"),
     ("common.libraries", "Libraries", "库"),
     ("common.compiler", "Compiler", "编译器"),
+    ("common.min", "Min", "最小"),
+    ("common.avg", "Avg", "平均"),
     ("common.max", "Max", "最大"),
     ("common.critical", "Critical", "临界"),
     ("common.rpm", "RPM", "转速"),
@@ -885,6 +893,16 @@ const STRINGS: &[(&str, &str, &str)] = &[
         "No field changes detected",
         "未检测到字段变更",
     ),
+    (
+        "compare.no_matches",
+        "No changes match the current filter",
+        "当前筛选条件下没有匹配的变更",
+    ),
+    (
+        "compare.no_matches_hint",
+        "Clear the text filter or select another change kind.",
+        "请清空文本筛选或选择其他变更类型。",
+    ),
     ("export.title", "Export snapshot", "导出快照"),
     ("export.format", "Format", "格式"),
     ("export.path", "Destination", "目标文件"),
@@ -902,6 +920,7 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("export.txt", "Plain text", "纯文本"),
     ("export.md", "Markdown", "Markdown"),
     ("export.json", "JSON", "JSON"),
+    ("export.html", "HTML report", "HTML 报告"),
     ("settings.appearance", "Appearance", "外观"),
     ("settings.language", "Language", "语言"),
     ("settings.units", "Unit system", "单位制"),
@@ -968,6 +987,86 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("dev.copy_code", "Copy code", "复制代码"),
     ("dev.copy_extensions", "Copy extension list", "复制扩展列表"),
     ("overview.quick", "Quick summary", "快速摘要"),
+    ("health.title", "Health summary", "健康摘要"),
+    (
+        "health.ok",
+        "No obvious hardware health issues detected",
+        "未发现明显的硬件健康问题",
+    ),
+    (
+        "health.ok_hint",
+        "Checks cover SMART status, bad blocks, SSD wear, temperature limits and memory pressure. Missing sensors are skipped.",
+        "检查范围包括 SMART 状态、坏块、SSD 磨损、温度阈值与内存压力；未报告的传感器会跳过。",
+    ),
+    ("health.ok_status", "OK", "正常"),
+    ("health.critical", "Critical", "严重"),
+    ("health.warning", "Warning", "警告"),
+    (
+        "health.storage_failed",
+        "{}: SMART health reports failure. Back up data and inspect the drive.",
+        "{}：SMART 健康状态为失败，请立即备份数据并检查硬盘。",
+    ),
+    (
+        "health.storage_bad_blocks",
+        "{}: {} bad blocks reported. Monitor the drive and keep backups current.",
+        "{}：检测到 {} 个坏块，请持续观察并保持备份。",
+    ),
+    (
+        "health.storage_wear",
+        "{}: NVMe wear level reached {}%. Plan a backup and eventual replacement.",
+        "{}：NVMe 磨损度已达 {}%，建议准备备份并考虑后续更换。",
+    ),
+    (
+        "health.storage_temp",
+        "{}: drive temperature is {} °C. Improve cooling or airflow.",
+        "{}：硬盘温度为 {} °C，建议改善散热或风道。",
+    ),
+    (
+        "health.sensor_critical",
+        "{}: {} °C reached the sensor critical limit.",
+        "{}：当前 {} °C，已达到传感器临界温度上限。",
+    ),
+    (
+        "health.sensor_max",
+        "{}: {} °C reached the sensor maximum threshold.",
+        "{}：当前 {} °C，已达到传感器最大阈值。",
+    ),
+    (
+        "health.sensor_high",
+        "{}: {} °C is above the conservative warning threshold. Check cooling.",
+        "{}：当前 {} °C，高于保守预警阈值，请检查散热。",
+    ),
+    (
+        "health.memory_high",
+        "Memory usage is {}%. Close unused programs or add more memory.",
+        "内存占用已达 {}%，可关闭闲置程序或考虑增加内存。",
+    ),
+    (
+        "overview.live_trends",
+        "Live CPU & memory activity",
+        "CPU 与内存实时趋势",
+    ),
+    (
+        "overview.live_trends_hint",
+        "One sample per second; the chart keeps the latest 120 seconds. Statistics cover the visible window only.",
+        "每秒采样一次，图表保留最近 120 秒；统计范围仅限当前窗口。",
+    ),
+    (
+        "overview.live_collecting",
+        "Collecting live samples...",
+        "正在采集实时样本…",
+    ),
+    ("overview.export_csv", "Export CSV", "导出 CSV"),
+    (
+        "overview.csv_saved",
+        "Live trend exported",
+        "实时趋势已导出",
+    ),
+    (
+        "overview.csv_failed",
+        "Could not export live trend",
+        "无法导出实时趋势",
+    ),
     ("overview.system", "Operating system", "操作系统"),
     ("overview.memory", "Memory", "内存"),
     ("overview.motherboard", "Motherboard & BIOS", "主板与 BIOS"),
@@ -1267,8 +1366,8 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("settings.font", "UI font", "界面字体"),
     (
         "settings.font_hint",
-        "Point this at any .ttf or .ttc file to replace the default interface font; leave it empty for the system font. Chinese text still falls back to a system CJK font when the chosen font lacks those glyphs.",
-        "填写任意 .ttf / .ttc 字体文件即可替换默认界面字体；留空则使用系统字体。所选字体不含中文字形时，中文仍会回退到系统中文字体。",
+        "Point this at any .ttf or .ttc file to replace the bundled Inter interface font; leave it empty for the default. Chinese text still falls back to a system CJK font when the chosen font lacks those glyphs.",
+        "填写任意 .ttf / .ttc 字体文件即可替换内置 Inter 界面字体；留空使用默认字体。所选字体不含中文字形时，中文仍会回退到系统中文字体。",
     ),
     (
         "settings.font_placeholder",
@@ -1502,3 +1601,41 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("opengl.extension_count", "{} of {} shown", "显示 {} / {}"),
     ("opengl.no_limits", "No limits reported", "未报告限制值"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_fonts_drive_ui_and_numerals() {
+        let (fonts, status) = build_fonts(None);
+        assert_eq!(status, FontStatus::Default);
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Proportional]
+                .first()
+                .map(String::as_str),
+            Some(UI_FONT_NAME)
+        );
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Monospace]
+                .first()
+                .map(String::as_str),
+            Some(MONO_FONT_NAME)
+        );
+        assert!(fonts.font_data.contains_key(UI_FONT_NAME));
+        assert!(fonts.font_data.contains_key(MONO_FONT_NAME));
+    }
+
+    #[test]
+    fn missing_custom_font_falls_back_to_bundled_ui() {
+        let (fonts, status) = build_fonts(Some("/definitely/missing/device-viewer-font.ttf"));
+        assert_eq!(status, FontStatus::CustomMissing);
+        assert_eq!(
+            fonts.families[&egui::FontFamily::Proportional]
+                .first()
+                .map(String::as_str),
+            Some(UI_FONT_NAME)
+        );
+        assert!(!fonts.font_data.contains_key("device-viewer-custom"));
+    }
+}

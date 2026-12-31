@@ -16,13 +16,14 @@ cargo deny check licenses
 | `smartctl`（smartmontools） | 读取磁盘 SMART 属性 | GPL-2.0-or-later；由操作系统包管理器或设备厂商单独提供，本项目仅调用，不随包分发 |
 | `nvidia-smi`（NVIDIA 驱动） | 读取 NVIDIA GPU 信息 | NVIDIA 驱动 EULA；随显卡驱动安装，本项目仅调用，不随包分发 |
 
-## 字体（运行时引用系统字体，不随包分发）
+## 字体（内嵌界面字体与系统中文回退）
 
-界面优先使用系统已安装的 Inter，中文回退到系统 CJK 字体。发布包不内嵌任何字体文件，发行包体积与字体许可义务均不因本程序而增加；若系统未安装对应字体，程序改用 egui 内置字体并在设置页提示。
+界面默认使用随程序分发的 Inter Medium（西文与数字界面文本）和 JetBrains Mono Medium（等宽数字、代码与标识符），两者均以 SIL Open Font License 1.1 授权，许可全文见 `assets/fonts/LICENSE-Inter.txt` 与 `assets/fonts/LICENSE-JetBrainsMono.txt`。中文字符仍回退到操作系统自带的 CJK 字体，不随包分发；用户可在设置页指定自定义 `.ttf` / `.ttc` 字体，该字体由用户自行提供。
 
-| 组件 | 用途 | 许可与版权 | 获取方式 |
+| 组件 | 用途 | 许可与版权 | 分发方式 |
 | --- | --- | --- | --- |
-| Inter | 界面首选西文字体（存在时） | SIL Open Font License 1.1；Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter) | 由操作系统或用户安装，不随包分发 |
+| Inter Medium | 默认西文与数字界面字体 | SIL Open Font License 1.1；Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter) | 内嵌于程序，许可全文见 `assets/fonts/LICENSE-Inter.txt` |
+| JetBrains Mono Medium | 默认等宽数字与代码字体 | SIL Open Font License 1.1；Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) | 内嵌于程序，许可全文见 `assets/fonts/LICENSE-JetBrainsMono.txt` |
 | Noto Sans CJK / 思源黑体 | 中文回退字体（存在时） | SIL Open Font License 1.1；Copyright (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'，Google Noto 版本著作权归 Google LLC | 由操作系统包管理器安装，不随包分发 |
 | Microsoft YaHei / PingFang SC / WenQuanYi Zen Hei 等 | 各平台系统中文回退 | 各系统或发行版自带许可 | 随操作系统提供 |
 

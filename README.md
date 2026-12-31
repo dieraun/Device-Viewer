@@ -43,7 +43,8 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
 - **🛡️ 故障隔离**：单个模块失败仅生成一条警告或错误记录，其余模块继续完成，报告始终可用。
 - **🔌 采集与 UI 解耦**：`device_query` 不依赖 `eframe/egui`，可独立测试、复用或用于批处理。
 - **📸 快照对比**：将某次硬件状态保存为 `.dvsnap`，后续可与当前状态或另一份快照逐字段比较，突出新增、移除与变化项。
-- **📤 多格式导出**：支持 TXT、Markdown、JSON，以及 Markdown 表格复制与导出预览。
+- **📤 多格式导出**：支持 TXT、Markdown、JSON 与自包含 HTML 报告（内嵌样式、可离线打印），以及 Markdown 表格复制与导出预览。
+- **📈 实时趋势与健康摘要**：概览页显示最近 120 秒 CPU/内存曲线与最小/平均/最大值，可一键导出 CSV；自动汇总 SMART 失败、坏块、SSD 磨损、温度阈值与内存压力提示。
 - **🧰 开发者工具**：内置 Vulkan 设备信息、扩展说明、C/Rust 代码片段与内部日志查看器。
 - **🌐 中英双语与明暗主题**：界面文本、导出内容与设置项均支持中文/英文；主题可持久化。
 - **💼 便携模式**：配置、快照与日志可全部保存在可执行文件旁，适合 U 盘、离线环境与受控工作站。
@@ -72,6 +73,7 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
 | 音频 | 音频端点与厂商信息 |
 | 带宽 | 本机内存读、写、拷贝带宽采样 |
 | 检查清单 | 各能力可用性、权限状态、警告与失败汇总 |
+| 健康摘要 | SMART 状态、坏块、SSD 磨损、温度阈值与内存压力综合提示 |
 
 > 硬件信息的可见范围取决于操作系统、驱动、固件、设备权限及虚拟化环境。Device Viewer 会在可用范围内尽力呈现；个别设备或接口可能只显示部分字段，这属于正常差异，不代表程序故障。
 
@@ -85,7 +87,7 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
                 │                              │
         ┌───────▼────────┐            ┌────────▼────────┐
         │     app.rs     │            │    export.rs    │
-        │ 生命周期与调度  │            │ TXT/MD/JSON 渲染 │
+        │ 生命周期与调度  │          │ TXT/MD/JSON/HTML 渲染 │
         └───────┬────────┘            └────────┬────────┘
                 │                              │
    ┌────────────▼───────────┐       ┌──────────▼─────────┐
@@ -183,7 +185,7 @@ USAGE:
 
 OPTIONS:
     --cli                 Force the batch/CLI mode (implied by --out/--only/--snapshot).
-    --out <PATH>          Write TXT, Markdown or JSON, chosen from the extension.
+    --out <PATH>          Write TXT, Markdown, JSON or HTML, chosen from the extension.
     --only <LIST>         Comma-separated modules: cpu,memory,pcie,vulkan,opengl,
                           opencl,npu,usb,storage,motherboard,display,directx,metal,
                           openvx,system,network,audio,sensors,bandwidth.
@@ -299,7 +301,8 @@ The project keeps **hardware collection** and **presentation** strictly separate
 - **🛡️ Failure isolation** — a failed module produces a warning or error entry while the rest of the report remains available.
 - **🔌 Decoupled architecture** — `device_query` has no dependency on `eframe/egui` and can be tested or reused independently.
 - **📸 Snapshot comparison** — save a `.dvsnap`, then diff it against the current state or another snapshot with added/removed/changed highlighting.
-- **📤 Multi-format export** — TXT, Markdown, and JSON, with preview and Markdown table copy.
+- **📤 Multi-format export** — TXT, Markdown, JSON, and a self-contained printable HTML report, with preview and Markdown table copy.
+- **📈 Live trends & health summary** — the overview shows the last 120 seconds of CPU/memory activity with min/avg/max statistics and CSV export, plus a summary of SMART failure, bad blocks, SSD wear, temperature limits, and memory pressure.
 - **🧰 Developer tools** — Vulkan device details, extension descriptions, C/Rust snippets, and an internal log viewer.
 - **🌐 Bilingual UI** — Chinese and English, including exported reports; dark and light themes.
 - **💼 Portable mode** — keep configuration, snapshots, and logs beside the executable for USB drives and offline workstations.
@@ -336,7 +339,7 @@ The project keeps **hardware collection** and **presentation** strictly separate
 ```text
 main.rs        GUI startup / CLI parsing / completions / exit codes
 app.rs         lifecycle, query scheduling, event polling, shutdown
-export.rs      TXT / Markdown / JSON rendering
+export.rs      TXT / Markdown / JSON / HTML rendering
 ui/            read-only presentation; no hardware queries
 state.rs       settings, snapshots, portable paths, favorites
 device_query/  20 collectors, unified errors, cancellation and timeouts
@@ -383,6 +386,9 @@ cargo run --release -- --cli --only cpu,memory,storage --out hardware.md
 # JSON report
 cargo run --release -- --out hardware.json
 
+# Standalone HTML report
+cargo run --release -- --out hardware.html
+
 # Re-export an existing snapshot
 cargo run --release -- --snapshot hardware.dvsnap --out hardware.md
 
@@ -402,7 +408,7 @@ USAGE:
 
 OPTIONS:
     --cli                 Force batch/CLI mode (implied by --out/--only/--snapshot).
-    --out <PATH>          Write TXT, Markdown or JSON, chosen from the extension.
+    --out <PATH>          Write TXT, Markdown, JSON or HTML, chosen from the extension.
     --only <LIST>         Comma-separated modules: cpu,memory,pcie,vulkan,opengl,
                           opencl,npu,usb,storage,motherboard,display,directx,metal,
                           openvx,system,network,audio,sensors,bandwidth.
