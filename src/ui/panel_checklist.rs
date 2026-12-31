@@ -2,213 +2,24 @@
 
 use egui::RichText;
 
+use crate::device_query::HardwareSnapshot;
 use crate::i18n::I18n;
-use crate::state::{AppState, Page};
+use crate::state::AppState;
 use crate::ui::theme;
 use crate::ui::widgets;
 
 struct Row {
-    page: Page,
+    /// Collector key used by `AppState::diagnostics` (for example
+    /// `module.memory` or `module.system`), which can differ from the page a
+    /// row navigates to.
+    module_key: &'static str,
+    title_key: &'static str,
     available: bool,
     detail: String,
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
-    let snapshot = state.snapshot.clone();
-
-    let mut rows = Vec::new();
-    let mut push = |page: Page, available: bool, detail: String| {
-        rows.push(Row {
-            page,
-            available,
-            detail,
-        })
-    };
-
-    push(
-        Page::Cpu,
-        snapshot.cpu.is_some(),
-        snapshot
-            .cpu
-            .as_ref()
-            .map(|cpu| format!("{} threads", cpu.logical_cores))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Cpu,
-        snapshot.memory.is_some(),
-        snapshot
-            .memory
-            .as_ref()
-            .map(|memory| format!("{} modules", memory.modules.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Pcie,
-        snapshot.pcie.is_some(),
-        snapshot
-            .pcie
-            .as_ref()
-            .map(|pcie| format!("{} devices", pcie.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Vulkan,
-        snapshot.vulkan.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .vulkan
-            .as_ref()
-            .map(|info| format!("{} devices", info.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::OpenGl,
-        snapshot.opengl.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .opengl
-            .as_ref()
-            .and_then(|info| info.renderer.clone())
-            .unwrap_or_else(|| i18n.t("app.not_available").to_string()),
-    );
-    push(
-        Page::OpenCl,
-        snapshot.opencl.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .opencl
-            .as_ref()
-            .map(|info| format!("{} platforms", info.platforms.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Npu,
-        snapshot
-            .npu
-            .as_ref()
-            .is_some_and(|info| !info.devices.is_empty()),
-        snapshot
-            .npu
-            .as_ref()
-            .map(|info| format!("{} devices", info.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Usb,
-        snapshot
-            .usb
-            .as_ref()
-            .is_some_and(|info| !info.devices.is_empty()),
-        snapshot
-            .usb
-            .as_ref()
-            .map(|info| format!("{} devices", info.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Storage,
-        snapshot
-            .storage
-            .as_ref()
-            .is_some_and(|info| !info.devices.is_empty()),
-        snapshot
-            .storage
-            .as_ref()
-            .map(|info| format!("{} devices", info.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Display,
-        snapshot
-            .display
-            .as_ref()
-            .is_some_and(|info| !info.monitors.is_empty()),
-        snapshot
-            .display
-            .as_ref()
-            .map(|info| format!("{} monitors", info.monitors.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::DirectX,
-        snapshot.directx.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .directx
-            .as_ref()
-            .map(|info| format!("{} adapters", info.adapters.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Metal,
-        snapshot.metal.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .metal
-            .as_ref()
-            .map(|info| format!("{} devices", info.devices.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::OpenVx,
-        snapshot.openvx.as_ref().is_some_and(|info| info.available),
-        snapshot
-            .openvx
-            .as_ref()
-            .map(|info| {
-                if info.available {
-                    i18n.t("app.available").to_string()
-                } else {
-                    i18n.t("app.not_available").to_string()
-                }
-            })
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Sensors,
-        snapshot
-            .sensors
-            .as_ref()
-            .is_some_and(|info| !info.temperatures.is_empty()),
-        snapshot
-            .sensors
-            .as_ref()
-            .map(|info| format!("{} sensors", info.temperatures.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Network,
-        snapshot
-            .system
-            .as_ref()
-            .is_some_and(|info| !info.networks.is_empty()),
-        snapshot
-            .system
-            .as_ref()
-            .map(|info| format!("{} interfaces", info.networks.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Audio,
-        snapshot
-            .system
-            .as_ref()
-            .is_some_and(|info| !info.audio.is_empty()),
-        snapshot
-            .system
-            .as_ref()
-            .map(|info| format!("{} endpoints", info.audio.len()))
-            .unwrap_or_else(|| "-".to_string()),
-    );
-    push(
-        Page::Overview,
-        snapshot.bandwidth.is_some(),
-        snapshot
-            .bandwidth
-            .as_ref()
-            .map(|info| {
-                info.read_megabytes_per_second
-                    .map(|value| format!("{value:.0} MB/s read"))
-                    .unwrap_or_else(|| "-".to_string())
-            })
-            .unwrap_or_else(|| "-".to_string()),
-    );
+    let rows = checklist_rows(&state.snapshot, i18n);
 
     ui.horizontal(|ui| {
         widgets::badge(
@@ -255,12 +66,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
                 } else {
                     diagnostics
                         .iter()
-                        .find(|item| item.module_key == row.page.title_key())
+                        .find(|item| item.module_key == row.module_key)
                         .map(|item| i18n.t(item.reason_key).to_string())
                         .unwrap_or_else(|| row.detail.clone())
                 };
                 widgets::Row::new(vec![
-                    widgets::Cell::Text(i18n.t(row.page.title_key()).to_string()),
+                    widgets::Cell::Text(i18n.t(row.title_key).to_string()),
                     status,
                     widgets::Cell::Muted(detail),
                 ])
@@ -322,5 +133,252 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
                 ui.add_space(theme::SPACE_1);
             }
         });
+    }
+}
+
+fn checklist_rows(snapshot: &HardwareSnapshot, i18n: I18n) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(17);
+    let mut push =
+        |module_key: &'static str, title_key: &'static str, available: bool, detail: String| {
+            rows.push(Row {
+                module_key,
+                title_key,
+                available,
+                detail,
+            });
+        };
+
+    push(
+        "nav.cpu",
+        "nav.cpu",
+        snapshot.cpu.is_some(),
+        snapshot
+            .cpu
+            .as_ref()
+            .map(|cpu| format!("{} threads", cpu.logical_cores))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "module.memory",
+        "module.memory",
+        snapshot.memory.is_some(),
+        snapshot
+            .memory
+            .as_ref()
+            .map(|memory| format!("{} modules", memory.modules.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.pcie",
+        "nav.pcie",
+        snapshot.pcie.is_some(),
+        snapshot
+            .pcie
+            .as_ref()
+            .map(|pcie| format!("{} devices", pcie.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.vulkan",
+        "nav.vulkan",
+        snapshot.vulkan.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .vulkan
+            .as_ref()
+            .map(|info| format!("{} devices", info.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.opengl",
+        "nav.opengl",
+        snapshot.opengl.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .opengl
+            .as_ref()
+            .and_then(|info| info.renderer.clone())
+            .unwrap_or_else(|| i18n.t("app.not_available").to_string()),
+    );
+    push(
+        "nav.opencl",
+        "nav.opencl",
+        snapshot.opencl.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .opencl
+            .as_ref()
+            .map(|info| format!("{} platforms", info.platforms.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.npu",
+        "nav.npu",
+        snapshot
+            .npu
+            .as_ref()
+            .is_some_and(|info| !info.devices.is_empty()),
+        snapshot
+            .npu
+            .as_ref()
+            .map(|info| format!("{} devices", info.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.usb",
+        "nav.usb",
+        snapshot
+            .usb
+            .as_ref()
+            .is_some_and(|info| !info.devices.is_empty()),
+        snapshot
+            .usb
+            .as_ref()
+            .map(|info| format!("{} devices", info.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.storage",
+        "nav.storage",
+        snapshot
+            .storage
+            .as_ref()
+            .is_some_and(|info| !info.devices.is_empty()),
+        snapshot
+            .storage
+            .as_ref()
+            .map(|info| format!("{} devices", info.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.display",
+        "nav.display",
+        snapshot
+            .display
+            .as_ref()
+            .is_some_and(|info| !info.monitors.is_empty()),
+        snapshot
+            .display
+            .as_ref()
+            .map(|info| format!("{} monitors", info.monitors.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.directx",
+        "nav.directx",
+        snapshot.directx.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .directx
+            .as_ref()
+            .map(|info| format!("{} adapters", info.adapters.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.metal",
+        "nav.metal",
+        snapshot.metal.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .metal
+            .as_ref()
+            .map(|info| format!("{} devices", info.devices.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.openvx",
+        "nav.openvx",
+        snapshot.openvx.as_ref().is_some_and(|info| info.available),
+        snapshot
+            .openvx
+            .as_ref()
+            .map(|info| {
+                if info.available {
+                    i18n.t("app.available").to_string()
+                } else {
+                    i18n.t("app.not_available").to_string()
+                }
+            })
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "nav.sensors",
+        "nav.sensors",
+        snapshot
+            .sensors
+            .as_ref()
+            .is_some_and(|info| !info.temperatures.is_empty()),
+        snapshot
+            .sensors
+            .as_ref()
+            .map(|info| format!("{} sensors", info.temperatures.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    // Network and audio both come from the `system` collector, so their
+    // failure reason is keyed `module.system`, while the row title stays
+    // specific to the panel the user expects.
+    push(
+        "module.system",
+        "nav.network",
+        snapshot
+            .system
+            .as_ref()
+            .is_some_and(|info| !info.networks.is_empty()),
+        snapshot
+            .system
+            .as_ref()
+            .map(|info| format!("{} interfaces", info.networks.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "module.system",
+        "nav.audio",
+        snapshot
+            .system
+            .as_ref()
+            .is_some_and(|info| !info.audio.is_empty()),
+        snapshot
+            .system
+            .as_ref()
+            .map(|info| format!("{} endpoints", info.audio.len()))
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    push(
+        "module.bandwidth",
+        "module.bandwidth",
+        snapshot.bandwidth.is_some(),
+        snapshot
+            .bandwidth
+            .as_ref()
+            .map(|info| {
+                info.read_megabytes_per_second
+                    .map(|value| format!("{value:.0} MB/s read"))
+                    .unwrap_or_else(|| "-".to_string())
+            })
+            .unwrap_or_else(|| "-".to_string()),
+    );
+
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Language;
+
+    #[test]
+    fn checklist_rows_use_collector_keys_for_diagnostics() {
+        let rows = checklist_rows(&HardwareSnapshot::default(), I18n::new(Language::English));
+        let row = |module_key: &str| {
+            rows.iter()
+                .find(|row| row.module_key == module_key)
+                .expect("checklist row")
+        };
+        assert_eq!(row("module.memory").title_key, "module.memory");
+        assert_eq!(row("module.bandwidth").title_key, "module.bandwidth");
+        // Network and audio rows both need the system collector's diagnostics.
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.module_key == "module.system")
+                .count(),
+            2
+        );
+        assert!(rows.iter().any(|row| row.title_key == "nav.network"));
+        assert!(rows.iter().any(|row| row.title_key == "nav.audio"));
     }
 }

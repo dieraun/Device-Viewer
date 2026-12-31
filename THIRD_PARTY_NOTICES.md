@@ -112,7 +112,6 @@ cargo deny check licenses
 | `hashbrown` | 0.15.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex |
-| `hwloc` | 0.5.0 | MIT | https://github.com/daschl/hwloc-rs |
 | `icu_collections` | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `icu_locale_core` | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `icu_normalizer` | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |

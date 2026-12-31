@@ -258,6 +258,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
                         include_prerelease: state.settings.include_prerelease,
                         ..Settings::default()
                     };
+                    // 重置会清空自定义字体路径，因此同步恢复默认字体表。
+                    crate::i18n::install_fonts(ui.ctx(), None);
                     state.mark_dirty();
                     state.ui.notify(i18n.t("settings.reset_done"));
                 }
@@ -357,8 +359,12 @@ pub fn about(ui: &mut egui::Ui, _state: &mut AppState, i18n: I18n) {
                         .size(theme::FONT_CAPTION),
                 );
                 ui.hyperlink_to(
-                    i18n.t("about.license"),
+                    format!("{} (MIT)", i18n.t("about.license")),
                     format!("{REPOSITORY_URL}/blob/main/LICENSE-MIT"),
+                );
+                ui.hyperlink_to(
+                    format!("{} (Apache-2.0)", i18n.t("about.license")),
+                    format!("{REPOSITORY_URL}/blob/main/LICENSE-APACHE"),
                 );
                 ui.hyperlink_to(
                     i18n.t("about.legal_statement"),

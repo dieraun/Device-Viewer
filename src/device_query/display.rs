@@ -265,19 +265,25 @@ mod linux {
                     .as_deref()
                     .and_then(parse_edid_name)
                     .unwrap_or_else(|| file_name.clone());
-                let (width, height) = read_trim(&path.join("modes"))
+                let (fallback_width, fallback_height) = read_trim(&path.join("modes"))
                     .and_then(|modes| parse_mode(&modes))
                     .unwrap_or((0, 0));
                 let placed = layout
                     .as_ref()
                     .and_then(|table| table.get(connector_of(&file_name)).copied());
+                // xrandr 报告的是当前启用的模式；sysfs 的 modes 第一行只是
+                // 首选模式，外接屏切到低分辨率后二者可能不同。
+                let (width, height) = placed
+                    .map(|entry| (entry.width, entry.height))
+                    .filter(|(width, height)| *width > 0 && *height > 0)
+                    .unwrap_or((fallback_width, fallback_height));
 
                 monitors.push(MonitorInfo {
                     id: file_name.clone(),
                     name,
                     width,
                     height,
-                    refresh_hz: None,
+                    refresh_hz: placed.and_then(|entry| entry.refresh_hz),
                     position_x: placed.map(|entry| entry.x).unwrap_or(0),
                     position_y: placed.map(|entry| entry.y).unwrap_or(0),
                     primary: placed.is_some_and(|entry| entry.primary),
@@ -323,6 +329,9 @@ mod linux {
         primary: bool,
         x: i32,
         y: i32,
+        width: u32,
+        height: u32,
+        refresh_hz: Option<u32>,
     }
 
     fn xrandr_layout() -> Option<BTreeMap<String, LayoutEntry>> {
@@ -338,34 +347,76 @@ mod linux {
 
     fn parse_xrandr(text: &str) -> BTreeMap<String, LayoutEntry> {
         let mut table = BTreeMap::new();
+        let mut current: Option<String> = None;
         for line in text.lines() {
-            let mut parts = line.split_whitespace();
-            let Some(connector) = parts.next() else {
+            if !line.starts_with(char::is_whitespace) {
+                current = None;
+                let mut parts = line.split_whitespace();
+                let Some(connector) = parts.next() else {
+                    continue;
+                };
+                if parts.next() != Some("connected") {
+                    continue;
+                }
+                let mut primary = false;
+                let mut placement = None;
+                for part in parts {
+                    if part == "primary" {
+                        primary = true;
+                    } else if let Some(geometry) = parse_geometry(part) {
+                        placement = Some(geometry);
+                    }
+                }
+                if let Some((x, y, width, height)) = placement {
+                    table.insert(
+                        connector.to_string(),
+                        LayoutEntry {
+                            primary,
+                            x,
+                            y,
+                            width,
+                            height,
+                            refresh_hz: None,
+                        },
+                    );
+                    // 紧随输出行的缩进行才是该接口的模式列表。
+                    current = Some(connector.to_string());
+                }
+                continue;
+            }
+            let Some(connector) = &current else {
                 continue;
             };
-            if parts.next() != Some("connected") {
-                continue;
-            }
-            let mut primary = false;
-            let mut placement = None;
-            for part in parts {
-                if part == "primary" {
-                    primary = true;
-                } else if part.contains('x') && part.contains('+') {
-                    placement = parse_geometry(part);
-                }
-            }
-            if let Some((x, y)) = placement {
-                table.insert(connector.to_string(), LayoutEntry { primary, x, y });
+            if let Some(refresh_hz) = parse_current_refresh(line)
+                && let Some(entry) = table.get_mut(connector)
+            {
+                entry.refresh_hz = Some(refresh_hz);
             }
         }
         table
     }
 
-    fn parse_geometry(value: &str) -> Option<(i32, i32)> {
-        let (_, rest) = value.split_once('+')?;
+    fn parse_geometry(value: &str) -> Option<(i32, i32, u32, u32)> {
+        let (size, rest) = value.split_once('+')?;
+        let (width, height) = size.split_once('x')?;
         let (x, y) = rest.split_once('+')?;
-        Some((x.parse().ok()?, y.parse().ok()?))
+        Some((
+            x.parse().ok()?,
+            y.parse().ok()?,
+            width.parse().ok()?,
+            height.parse().ok()?,
+        ))
+    }
+
+    /// Reads the refresh rate marked with `*` on an xrandr mode line.
+    fn parse_current_refresh(line: &str) -> Option<u32> {
+        line.split_whitespace().find_map(|token| {
+            if !token.contains('*') {
+                return None;
+            }
+            let rate: f32 = token.trim_end_matches(['+', '*']).parse().ok()?;
+            (rate.is_finite() && rate > 0.0).then(|| rate.round() as u32)
+        })
     }
 
     /// Turns `card0-DP-1` into the `DP-1` name xrandr prints.
@@ -423,6 +474,49 @@ mod linux {
             }
         }
         None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn xrandr_layout_and_current_refresh_are_parsed() {
+            let text = r#"Screen 0: minimum 8 x 8, current 4480 x 1440, maximum 32767 x 32767
+DP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 597mm x 336mm
+   2560x1440     59.95*+  60.00
+   1920x1080     60.00
+HDMI-1 connected 1920x1080+2560+0 (normal left inverted right x axis y axis) 527mm x 296mm
+   1920x1080     60.00*+
+DP-2 disconnected (normal left inverted right x axis y axis)
+"#;
+            let table = parse_xrandr(text);
+            assert_eq!(table.len(), 2);
+            let primary = table.get("DP-1").expect("DP-1 layout");
+            assert!(primary.primary);
+            assert_eq!((primary.x, primary.y), (0, 0));
+            assert_eq!((primary.width, primary.height), (2560, 1440));
+            assert_eq!(primary.refresh_hz, Some(60));
+
+            let secondary = table.get("HDMI-1").expect("HDMI-1 layout");
+            assert!(!secondary.primary);
+            assert_eq!((secondary.x, secondary.y), (2560, 0));
+            assert_eq!((secondary.width, secondary.height), (1920, 1080));
+            assert_eq!(secondary.refresh_hz, Some(60));
+            assert!(!table.contains_key("DP-2"));
+        }
+
+        #[test]
+        fn mode_lines_from_an_ignored_output_do_not_attach_to_the_previous_one() {
+            let text = r#"DP-1 connected 2560x1440+0+0
+   2560x1440     59.95*+
+DP-2 disconnected
+   1920x1080     60.00*+
+"#;
+            let table = parse_xrandr(text);
+            assert_eq!(table["DP-1"].refresh_hz, Some(60));
+            assert_eq!(table.len(), 1);
+        }
     }
 }
 

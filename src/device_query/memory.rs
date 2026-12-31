@@ -36,10 +36,13 @@ pub struct MemoryInfo {
 
 pub async fn query(cancel: &CancellationToken) -> QueryResult<MemoryInfo> {
     run_blocking("memory", cancel, || {
-        let system = System::new_all().map_err(|error| {
+        // Only refresh memory counters: `new_all()` would enumerate every
+        // process and open handles, which this module never reads.
+        let mut system = System::new().map_err(|error| {
             QueryError::backend("memory", "the operating system refused memory enumeration")
                 .with_detail(error.to_string())
         })?;
+        system.refresh_memory();
 
         let total = system.total_memory();
         let used = system.used_memory();

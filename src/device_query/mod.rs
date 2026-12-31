@@ -338,6 +338,9 @@ impl HardwareSnapshot {
 
         if let Some(cpu) = &mut self.cpu {
             cpu.global_usage_percent = finite(cpu.global_usage_percent);
+            cpu.load_average = cpu
+                .load_average
+                .filter(|load| load.iter().all(|value| value.is_finite()));
             for core in &mut cpu.cores {
                 core.usage_percent = finite(core.usage_percent);
             }

@@ -9,6 +9,7 @@ mod app;
 mod console;
 mod device_query;
 mod export;
+mod fs_util;
 mod i18n;
 mod log;
 mod state;
@@ -260,7 +261,7 @@ fn run_cli(cli: &Cli) -> Result<(), String> {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
             }
-            std::fs::write(path, body)
+            fs_util::write_atomic(path, body.as_bytes())
                 .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
             if !cli.quiet {
                 eprintln!("wrote {}", path.display());

@@ -16,6 +16,7 @@ use crate::device_query::{
     GpuRuntimeStats, HardwareSnapshot, NOT_ENABLED_MESSAGE, QueryErrorKind, UnitSystem,
 };
 use crate::i18n::LanguagePreference;
+use crate::ui::snapshot_compare::CompareCache;
 
 pub const CONFIG_FILE: &str = "device-viewer.json";
 pub const LOG_FILE: &str = "device-viewer.log";
@@ -464,6 +465,13 @@ pub struct AppState {
     pub compare: Option<HardwareSnapshot>,
     pub compare_label: String,
     pub compare_file: Option<String>,
+    /// Revision of [`Self::snapshot`]; bumped by every mutation so cached
+    /// views (currently the snapshot diff) know when they are stale.
+    pub snapshot_revision: u64,
+    /// Revision of [`Self::compare`], bumped whenever the baseline changes.
+    pub compare_revision: u64,
+    /// Memoized diff between the two snapshots above, keyed by revision.
+    pub compare_cache: Option<CompareCache>,
     pub gpu_runtime: Vec<GpuRuntimeStats>,
     pub permission: PermissionReport,
     pub update: UpdateState,
@@ -477,27 +485,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn load(portable_override: bool) -> Self {
-        let normal_path = config_file(false);
-        let portable_path = config_file(true);
-        let normal = read_config(&normal_path).map(|config| (config, modified_at(&normal_path)));
-        let portable =
-            read_config(&portable_path).map(|config| (config, modified_at(&portable_path)));
-        let (mut config, used_portable_file) = match (normal, portable) {
-            (Some((normal, normal_time)), Some((portable, portable_time))) => {
-                if portable_time > normal_time {
-                    (portable, true)
-                } else {
-                    (normal, false)
-                }
-            }
-            (Some((normal, _)), None) => (normal, false),
-            (None, Some((portable, _))) => (portable, true),
-            (None, None) => (SavedConfig::default(), false),
-        };
-
-        if portable_override || used_portable_file {
-            config.settings.portable = true;
-        }
+        let mut config = load_effective_config(portable_override);
         config.settings.normalize();
 
         let portable = config.settings.portable;
@@ -508,6 +496,9 @@ impl AppState {
             compare: None,
             compare_label: String::new(),
             compare_file: None,
+            snapshot_revision: 0,
+            compare_revision: 0,
+            compare_cache: None,
             gpu_runtime: Vec::new(),
             permission: PermissionReport::detect(),
             update: UpdateState::Idle,
@@ -524,6 +515,19 @@ impl AppState {
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    /// Invalidates every cached view derived from the current snapshot.
+    ///
+    /// Must be called after any in-place mutation of [`Self::snapshot`].
+    pub fn mark_snapshot_changed(&mut self) {
+        self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
+    }
+
+    /// Replaces the current snapshot and invalidates cached derived views.
+    pub fn replace_snapshot(&mut self, snapshot: HardwareSnapshot) {
+        self.snapshot = snapshot;
+        self.mark_snapshot_changed();
     }
 
     pub fn save_if_due(&mut self) {
@@ -544,10 +548,7 @@ impl AppState {
         match serde_json::to_vec_pretty(&config) {
             Ok(bytes) => {
                 // 同目录临时文件 + rename：崩溃或断电不会留下被截断的配置。
-                let tmp = self.config_path.with_extension("json.tmp");
-                let written =
-                    fs::write(&tmp, &bytes).and_then(|()| fs::rename(&tmp, &self.config_path));
-                match written {
+                match crate::fs_util::write_atomic(&self.config_path, &bytes) {
                     Ok(()) => {
                         self.dirty = false;
                         self.last_save = Instant::now();
@@ -558,8 +559,6 @@ impl AppState {
                         }
                     }
                     Err(error) => {
-                        // 清理失败的临时文件，旧配置仍然完整可用。
-                        let _ = fs::remove_file(&tmp);
                         crate::log::warn(format!(
                             "could not write {}: {error}",
                             self.config_path.display()
@@ -667,7 +666,8 @@ impl AppState {
         snapshot.sanitize();
         let bytes = serde_json::to_vec_pretty(&snapshot)
             .map_err(|error| format!("cannot serialize snapshot: {error}"))?;
-        fs::write(&path, &bytes).map_err(|error| format!("cannot write snapshot: {error}"))?;
+        crate::fs_util::write_atomic(&path, &bytes)
+            .map_err(|error| format!("cannot write snapshot: {error}"))?;
 
         let label = label.into();
         let label = if label.trim().is_empty() {
@@ -697,7 +697,7 @@ impl AppState {
             .map_err(|error| format!("cannot create snapshot directory: {error}"))?;
         let file = format!("import-{}.dvsnap", unique_stamp());
         let destination = self.snapshots_dir.join(&file);
-        fs::write(&destination, &bytes)
+        crate::fs_util::write_atomic(&destination, &bytes)
             .map_err(|error| format!("cannot import snapshot: {error}"))?;
 
         let label = source
@@ -728,6 +728,8 @@ impl AppState {
         let snapshot =
             parse_snapshot(&bytes).map_err(|error| format!("invalid snapshot: {error}"))?;
         self.compare = Some(snapshot);
+        self.compare_revision = self.compare_revision.wrapping_add(1);
+        self.compare_cache = None;
         self.compare_label = self
             .snapshots
             .iter()
@@ -757,6 +759,8 @@ impl AppState {
             self.compare = None;
             self.compare_file = None;
             self.compare_label.clear();
+            self.compare_revision = self.compare_revision.wrapping_add(1);
+            self.compare_cache = None;
         }
         self.dirty = true;
         self.save_config();
@@ -1014,10 +1018,34 @@ pub fn exports_dir(portable: bool) -> PathBuf {
 /// the geometry that eframe::run_native needs up front, preferring the mode the
 /// user last used.
 pub fn saved_window_rect(portable: bool) -> Option<[f32; 4]> {
-    [config_file(portable), config_file(!portable)]
-        .into_iter()
-        .filter_map(|path| read_config(&path))
-        .find_map(|config| sanitize_window_rect(config.settings.window_rect))
+    let config = load_effective_config(portable);
+    sanitize_window_rect(config.settings.window_rect)
+}
+
+/// Picks the same configuration file for window geometry that [`AppState::load`]
+/// later loads: the most recently modified one, with an explicit portable flag
+/// forcing portable mode.
+fn load_effective_config(portable_override: bool) -> SavedConfig {
+    let normal_path = config_file(false);
+    let portable_path = config_file(true);
+    let normal = read_config(&normal_path).map(|config| (config, modified_at(&normal_path)));
+    let portable = read_config(&portable_path).map(|config| (config, modified_at(&portable_path)));
+    let (mut config, used_portable_file) = match (normal, portable) {
+        (Some((normal, normal_time)), Some((portable, portable_time))) => {
+            if portable_time > normal_time {
+                (portable, true)
+            } else {
+                (normal, false)
+            }
+        }
+        (Some((normal, _)), None) => (normal, false),
+        (None, Some((portable, _))) => (portable, true),
+        (None, None) => (SavedConfig::default(), false),
+    };
+    if portable_override || used_portable_file {
+        config.settings.portable = true;
+    }
+    config
 }
 
 fn sanitize_window_rect(rect: Option<[f32; 4]>) -> Option<[f32; 4]> {
@@ -1341,15 +1369,31 @@ fn read_snapshot_metadata(directory: &Path, file: &str) -> Option<SnapshotMetada
 }
 
 fn write_snapshot_metadata(directory: &Path, entry: &SnapshotEntry) {
+    let path = metadata_path(directory, &entry.file);
     if entry.label.trim().is_empty() && entry.tags.is_empty() {
+        // An empty label/tag pair means "no metadata": remove an older
+        // sidecar instead of leaving stale values behind.
+        if path.exists()
+            && let Err(error) = fs::remove_file(&path)
+        {
+            crate::log::warn(format!("could not remove {}: {error}", path.display()));
+        }
         return;
     }
     let metadata = SnapshotMetadata {
         label: entry.label.clone(),
         tags: entry.tags.clone(),
     };
-    if let Ok(bytes) = serde_json::to_vec_pretty(&metadata) {
-        let _ = fs::write(metadata_path(directory, &entry.file), bytes);
+    match serde_json::to_vec_pretty(&metadata) {
+        Ok(bytes) => {
+            if let Err(error) = crate::fs_util::write_atomic(&path, &bytes) {
+                crate::log::warn(format!("could not write {}: {error}", path.display()));
+            }
+        }
+        Err(error) => crate::log::warn(format!(
+            "could not serialize metadata for {}: {error}",
+            entry.file
+        )),
     }
 }
 
@@ -1605,6 +1649,9 @@ mod tests {
             compare: None,
             compare_label: String::new(),
             compare_file: None,
+            snapshot_revision: 0,
+            compare_revision: 0,
+            compare_cache: None,
             gpu_runtime: Vec::new(),
             permission: PermissionReport {
                 elevated: false,
@@ -1740,5 +1787,60 @@ mod tests {
         assert_eq!(decoded.theme, ThemeMode::Dark);
         assert!(!decoded.auto_check_updates);
         assert!(decoded.include_prerelease);
+    }
+
+    #[test]
+    fn snapshot_metadata_is_written_atomically_and_removed_when_empty() {
+        let dir = scratch_dir("snapshot-metadata");
+        fs::create_dir_all(&dir).expect("create snapshot root");
+        let mut entry = SnapshotEntry {
+            file: "capture.dvsnap".to_string(),
+            label: "Before upgrade".to_string(),
+            tags: vec!["baseline".to_string()],
+            created_at_unix_ms: 1,
+            size_bytes: 0,
+        };
+        write_snapshot_metadata(&dir, &entry);
+        let metadata_path = metadata_path(&dir, &entry.file);
+        let stored = read_snapshot_metadata(&dir, &entry.file).expect("metadata exists");
+        assert_eq!(stored.label, "Before upgrade");
+        assert_eq!(stored.tags, ["baseline"]);
+        assert!(
+            !fs::read_dir(&dir)
+                .expect("list directory")
+                .flatten()
+                .any(|item| item.file_name().to_string_lossy().ends_with(".tmp")),
+            "metadata write must not leave a temporary file"
+        );
+
+        entry.label.clear();
+        entry.tags.clear();
+        write_snapshot_metadata(&dir, &entry);
+        assert!(
+            !metadata_path.exists(),
+            "stale metadata sidecar must be removed"
+        );
+        fs::remove_dir_all(&dir).expect("clean scratch directory");
+    }
+
+    #[test]
+    fn saved_snapshot_is_complete_and_leaves_no_temporary_file() {
+        let dir = scratch_dir("save-snapshot");
+        let mut state = scratch_state(&dir);
+        state.snapshot.captured_at_unix_ms = 123;
+        let entry = state
+            .save_current_snapshot("Baseline", vec!["stock".to_string()])
+            .expect("snapshot saves");
+        let bytes = fs::read(state.snapshots_dir.join(&entry.file)).expect("snapshot file exists");
+        let saved = parse_snapshot(&bytes).expect("saved snapshot is valid JSON");
+        assert_eq!(saved.captured_at_unix_ms, 123);
+        assert!(
+            !fs::read_dir(&state.snapshots_dir)
+                .expect("list snapshots directory")
+                .flatten()
+                .any(|item| item.file_name().to_string_lossy().ends_with(".tmp")),
+            "snapshot save must not leave a temporary file"
+        );
+        fs::remove_dir_all(&dir).expect("clean scratch directory");
     }
 }

@@ -3,6 +3,7 @@
 use egui::RichText;
 use serde_json::Value;
 
+use crate::device_query::HardwareSnapshot;
 use crate::i18n::I18n;
 use crate::state::AppState;
 use crate::ui::theme;
@@ -48,6 +49,45 @@ struct DiffRow {
     after: String,
 }
 
+/// Memoized diff between the live snapshot and the chosen baseline.
+///
+/// Stored on AppState and validated by the revision counters, so repainting
+/// the page (or switching only the kind/text filter) reuses the computed rows.
+pub struct CompareCache {
+    snapshot_revision: u64,
+    compare_revision: u64,
+    rows: Vec<DiffRow>,
+}
+
+/// Returns the diff rows for the given snapshot revisions, recomputing them
+/// only when either revision differs from the cached pair.
+fn cached_diff_rows<'a>(
+    snapshot_revision: u64,
+    compare_revision: u64,
+    snapshot: &HardwareSnapshot,
+    compare: &HardwareSnapshot,
+    cache: &'a mut Option<CompareCache>,
+) -> &'a [DiffRow] {
+    let is_fresh = cache.as_ref().is_some_and(|cached| {
+        cached.snapshot_revision == snapshot_revision && cached.compare_revision == compare_revision
+    });
+    if !is_fresh {
+        let before = serde_json::to_value(compare).unwrap_or(Value::Null);
+        let after = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+        let mut rows = Vec::new();
+        diff_values("", &before, &after, &mut rows);
+        *cache = Some(CompareCache {
+            snapshot_revision,
+            compare_revision,
+            rows,
+        });
+    }
+    cache
+        .as_ref()
+        .map(|cached| cached.rows.as_slice())
+        .unwrap_or(&[])
+}
+
 /// Splits "a.b[2].c" into the leaf name and the remaining parent path.
 fn split_path(path: &str) -> (&str, &str) {
     match path.rfind('.') {
@@ -88,7 +128,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
         });
     });
 
-    let Some(before) = state.compare.clone() else {
+    if state.compare.is_none() {
         widgets::empty_state(
             ui,
             t,
@@ -98,12 +138,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
             Some(i18n.t("snapshot.choose")),
         );
         return;
+    }
+    // Both snapshots are only serialized when one of the revisions moved.
+    // Filter clicks, theme changes and ordinary repaints reuse the cached rows.
+    let rows: &[DiffRow] = {
+        let compare = state.compare.as_ref().expect("checked immediately above");
+        cached_diff_rows(
+            state.snapshot_revision,
+            state.compare_revision,
+            &state.snapshot,
+            compare,
+            &mut state.compare_cache,
+        )
     };
-    let before = serde_json::to_value(&before).unwrap_or(Value::Null);
-    let after = serde_json::to_value(&state.snapshot).unwrap_or(Value::Null);
-
-    let mut rows = Vec::new();
-    diff_values("", &before, &after, &mut rows);
 
     let added = rows.iter().filter(|r| r.kind == ChangeKind::Added).count();
     let removed = rows
@@ -167,17 +214,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
     let no_kind_filter = !state.ui.compare_show_added
         && !state.ui.compare_show_removed
         && !state.ui.compare_show_changed;
-    rows.retain(|row| {
-        let kind_ok = match row.kind {
-            ChangeKind::Added => no_kind_filter || state.ui.compare_show_added,
-            ChangeKind::Removed => no_kind_filter || state.ui.compare_show_removed,
-            ChangeKind::Changed => no_kind_filter || state.ui.compare_show_changed,
-        };
-        kind_ok && (filter.is_empty() || row.path.to_lowercase().contains(&filter))
-    });
+    // Filter into a view instead of mutating the cached rows so the same
+    // diff can be shown again as soon as the filter is cleared.
+    let visible: Vec<&DiffRow> = rows
+        .iter()
+        .filter(|row| {
+            let kind_ok = match row.kind {
+                ChangeKind::Added => no_kind_filter || state.ui.compare_show_added,
+                ChangeKind::Removed => no_kind_filter || state.ui.compare_show_removed,
+                ChangeKind::Changed => no_kind_filter || state.ui.compare_show_changed,
+            };
+            kind_ok && (filter.is_empty() || row.path.to_lowercase().contains(&filter))
+        })
+        .collect();
 
     ui.add_space(theme::SPACE_4);
-    if rows.is_empty() {
+    if visible.is_empty() {
         widgets::empty_state(
             ui,
             t,
@@ -191,7 +243,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
 
     // 与其它面板共用同一张表：整行 hover、左侧变更色条、单击复制、右键复制字段/整行。
     // 表头吸顶由 data_table 在滚动区顶部按需重绘实现，页面保持全站单层滚动。
-    let table_rows: Vec<widgets::Row> = rows
+    let table_rows: Vec<widgets::Row> = visible
         .iter()
         .map(|row| {
             let (leaf, parent) = split_path(&row.path);
@@ -231,7 +283,7 @@ fn diff_values(path: &str, before: &Value, after: &Value, rows: &mut Vec<DiffRow
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
             for (key, value) in left {
-                let child = format!("{path}.{key}");
+                let child = object_child_path(path, key);
                 match right.get(key) {
                     Some(other) => diff_values(&child, value, other, rows),
                     None => rows.push(DiffRow {
@@ -245,7 +297,7 @@ fn diff_values(path: &str, before: &Value, after: &Value, rows: &mut Vec<DiffRow
             for (key, value) in right {
                 if !left.contains_key(key) {
                     rows.push(DiffRow {
-                        path: format!("{path}.{key}"),
+                        path: object_child_path(path, key),
                         kind: ChangeKind::Added,
                         before: String::new(),
                         after: compact(value),
@@ -285,6 +337,14 @@ fn diff_values(path: &str, before: &Value, after: &Value, rows: &mut Vec<DiffRow
     }
 }
 
+fn object_child_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_string()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
 fn compact(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
@@ -305,5 +365,71 @@ fn compact(value: &Value) -> String {
                 serde_json::to_string(map).unwrap_or_default()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_level_fields_have_no_leading_dot() {
+        let before = serde_json::json!({"cpu": {"cores": 8}, "old": 1});
+        let after = serde_json::json!({"cpu": {"cores": 12}, "new": 2});
+        let mut rows = Vec::new();
+        diff_values("", &before, &after, &mut rows);
+        let paths: Vec<_> = rows.iter().map(|row| row.path.as_str()).collect();
+        assert!(paths.contains(&"cpu.cores"), "paths: {paths:?}");
+        assert!(paths.contains(&"old"), "paths: {paths:?}");
+        assert!(paths.contains(&"new"), "paths: {paths:?}");
+        assert!(paths.iter().all(|path| !path.starts_with('.')));
+    }
+
+    fn row<'a>(rows: &'a [DiffRow], path: &str) -> &'a DiffRow {
+        rows.iter()
+            .find(|row| row.path == path)
+            .unwrap_or_else(|| panic!("missing diff row {path}"))
+    }
+
+    #[test]
+    fn comparison_cache_is_reused_until_a_revision_moves() {
+        let baseline = HardwareSnapshot {
+            elapsed_ms: 1,
+            ..HardwareSnapshot::default()
+        };
+        let mut current = HardwareSnapshot {
+            elapsed_ms: 2,
+            ..HardwareSnapshot::default()
+        };
+        let mut cache = None;
+
+        let rows = cached_diff_rows(1, 1, &current, &baseline, &mut cache);
+        let elapsed = row(rows, "elapsed_ms");
+        assert_eq!(elapsed.kind, ChangeKind::Changed);
+        assert_eq!(
+            (elapsed.before.as_str(), elapsed.after.as_str()),
+            ("1", "2")
+        );
+
+        // A repaint with the same revisions must reuse the cached rows.
+        current.elapsed_ms = 7;
+        let cached = cached_diff_rows(1, 1, &current, &baseline, &mut cache);
+        assert_eq!(row(cached, "elapsed_ms").after, "2");
+
+        // A new live sample bumps the snapshot revision: recompute once.
+        let refreshed = cached_diff_rows(2, 1, &current, &baseline, &mut cache);
+        assert_eq!(row(refreshed, "elapsed_ms").after, "7");
+
+        // Loading another baseline bumps the comparison revision as well.
+        let other_baseline = HardwareSnapshot {
+            elapsed_ms: 5,
+            ..HardwareSnapshot::default()
+        };
+        let rebound = cached_diff_rows(2, 2, &current, &other_baseline, &mut cache);
+        let elapsed = row(rebound, "elapsed_ms");
+        assert_eq!(
+            (elapsed.before.as_str(), elapsed.after.as_str()),
+            ("5", "7")
+        );
     }
 }

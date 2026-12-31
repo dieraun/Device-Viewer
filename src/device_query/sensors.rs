@@ -261,8 +261,31 @@ mod linux {
                 paths.push(entry.path());
             }
         }
-        paths.sort();
+        // `temp10_input` must follow `temp2_input`; plain string order puts
+        // channel 10 before channel 2 and makes the sensor list look shuffled.
+        paths.sort_by_cached_key(|path| {
+            let name = path
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            channel_sort_key(&name, prefix, suffix)
+        });
         paths
+    }
+
+    fn channel_sort_key(name: &str, prefix: &str, suffix: &str) -> (u32, String) {
+        let middle = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .unwrap_or(name);
+        let digits: String = middle
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect();
+        (
+            digits.parse().unwrap_or(u32::MAX),
+            name.to_ascii_lowercase(),
+        )
     }
 
     fn read_trim(path: &Path) -> Option<String> {
@@ -274,6 +297,21 @@ mod linux {
 
     fn read_f32(path: &Path) -> Option<f32> {
         read_trim(path)?.parse().ok()
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn channels_sort_by_number_instead_of_text() {
+            let mut names = vec![
+                "temp10_input".to_string(),
+                "temp2_input".to_string(),
+                "temp1_input".to_string(),
+            ];
+            names.sort_by_cached_key(|name| channel_sort_key(name, "temp", "_input"));
+            assert_eq!(names, ["temp1_input", "temp2_input", "temp10_input"]);
+        }
     }
 }
 

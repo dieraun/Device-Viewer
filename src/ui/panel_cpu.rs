@@ -10,7 +10,7 @@ use crate::ui::theme;
 use crate::ui::widgets;
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
-    let Some(cpu) = state.snapshot.cpu.clone() else {
+    let Some(cpu) = state.snapshot.cpu.as_ref() else {
         widgets::empty(ui, i18n.t("overview.no_data"));
         return;
     };

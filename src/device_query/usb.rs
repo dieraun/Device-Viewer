@@ -74,6 +74,17 @@ mod linux {
 
         let entries = match std::fs::read_dir(base) {
             Ok(entries) => entries,
+            // 容器或精简系统可能根本没有挂载 USB sysfs；这属于“没有可列出
+            // 的设备”，返回空列表加提示，而不是让整个 USB 模块失败。
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(UsbInfo {
+                    devices: Vec::new(),
+                    warnings: vec![
+                        "/sys/bus/usb/devices is unavailable; no USB devices can be listed"
+                            .to_string(),
+                    ],
+                });
+            }
             Err(error) => {
                 return Err(super::super::QueryError::io(
                     "usb",

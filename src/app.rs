@@ -332,7 +332,7 @@ impl DeviceViewerApp {
                         continue;
                     }
                     self.busy = false;
-                    self.state.snapshot = *snapshot;
+                    self.state.replace_snapshot(*snapshot);
                     // 新一轮采集结果需要重新从渲染上下文取 OpenGL 身份。
                     self.opengl_probed = false;
                     self.state.record_gpu_sample();
@@ -348,11 +348,21 @@ impl DeviceViewerApp {
                         self.state.snapshot.error_count()
                     ));
                 }
-                Ok(QueryEvent::Gpu { generation, stats }) => {
+                Ok(QueryEvent::Gpu {
+                    generation,
+                    mut stats,
+                }) => {
                     if generation != self.generation {
                         continue;
                     }
                     self.gpu_inflight = false;
+                    // 驱动偶尔给出 NaN/越界百分比；界面不能显示 “NaN%”。
+                    for gpu in &mut stats {
+                        gpu.utilization_percent = gpu
+                            .utilization_percent
+                            .filter(|value| value.is_finite())
+                            .map(|value| value.clamp(0.0, 100.0));
+                    }
                     self.state.gpu_runtime = stats;
                     if self.last_gpu_sample.elapsed() >= Duration::from_millis(500) {
                         self.state.record_gpu_sample();
@@ -399,6 +409,7 @@ impl DeviceViewerApp {
     /// 只覆盖会变化的计数字段；模块身份、警告和诊断始终来自完整采集结果。
     /// 完整采集还没回来、或模块当前不可用时静默跳过。
     fn apply_live(&mut self, sample: &LiveSample) {
+        let mut changed = false;
         if let Some(cpu) = self.state.snapshot.cpu.as_mut() {
             cpu.global_usage_percent = sample.cpu_usage_percent;
             // 逻辑核心数量可能被调度器或热插拔改变，按较短的序列覆盖。
@@ -406,6 +417,7 @@ impl DeviceViewerApp {
                 core.usage_percent = live.usage_percent;
                 core.frequency_mhz = live.frequency_mhz;
             }
+            changed = true;
         }
         if let Some(memory) = self.state.snapshot.memory.as_mut()
             && sample.memory_total_bytes > 0
@@ -416,9 +428,16 @@ impl DeviceViewerApp {
             memory.available_bytes = sample.memory_available_bytes;
             memory.swap_total_bytes = sample.swap_total_bytes;
             memory.swap_used_bytes = sample.swap_used_bytes;
+            changed = true;
         }
         if let Some(system) = self.state.snapshot.system.as_mut() {
             system.os.uptime_seconds = Some(sample.uptime_seconds);
+            changed = true;
+        }
+        // Live counters tick every second; bumping once per applied sample
+        // lets the comparison cache refresh once instead of every repaint.
+        if changed {
+            self.state.mark_snapshot_changed();
         }
     }
 
@@ -447,6 +466,9 @@ impl DeviceViewerApp {
             return;
         };
         self.state.snapshot.opengl = Some(opengl::query_from_context(gl));
+        // OpenGL identity is captured after the collector finished, so the
+        // snapshot revision must advance for cached comparisons to refresh.
+        self.state.mark_snapshot_changed();
         self.opengl_probed = true;
         log::info("OpenGL identity captured from the rendering context");
     }
@@ -475,20 +497,20 @@ impl DeviceViewerApp {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis())
             .unwrap_or_default();
-        let path = self.state.exports_dir.join(format!(
-            "device-viewer-export-{timestamp}.{}",
-            self.export_format.extension()
-        ));
-        if let Some(parent) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            log::error(format!("cannot create export directory: {error}"));
-            self.state
-                .ui
-                .notify_error(format!("export failed: {error}"));
-            return;
+        let extension = self.export_format.extension();
+        let mut path = self
+            .state
+            .exports_dir
+            .join(format!("device-viewer-export-{timestamp}.{extension}"));
+        // 同一毫秒内连续点击保存时追加序号，避免后一次覆盖前一次。
+        let mut suffix = 1u32;
+        while path.exists() {
+            path = self.state.exports_dir.join(format!(
+                "device-viewer-export-{timestamp}-{suffix}.{extension}"
+            ));
+            suffix += 1;
         }
-        match std::fs::write(&path, &self.export_preview) {
+        match crate::fs_util::write_atomic(&path, self.export_preview.as_bytes()) {
             Ok(()) => {
                 self.state
                     .ui

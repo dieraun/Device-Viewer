@@ -49,11 +49,29 @@ pub fn render(
     units: UnitSystem,
 ) -> String {
     match format {
-        ExportFormat::Json => {
-            serde_json::to_string_pretty(snapshot).unwrap_or_else(|_| "{}".to_string())
-        }
+        ExportFormat::Json => render_json(snapshot),
         ExportFormat::Markdown => render_markdown(snapshot, i18n, units),
         ExportFormat::Txt => markdown_to_text(&render_markdown(snapshot, i18n, units)),
+    }
+}
+
+/// Serializes a snapshot as JSON after normalizing non-finite numbers.
+///
+/// A serialization failure must not collapse into `{}`, which looks like a
+/// valid empty report; emit a JSON error document and log the cause instead.
+fn render_json(snapshot: &HardwareSnapshot) -> String {
+    let mut snapshot = snapshot.clone();
+    snapshot.sanitize();
+    match serde_json::to_string_pretty(&snapshot) {
+        Ok(json) => json,
+        Err(error) => {
+            crate::log::error(format!("cannot serialize snapshot as JSON: {error}"));
+            let document = serde_json::json!({
+                "error": format!("cannot serialize snapshot: {error}")
+            });
+            serde_json::to_string_pretty(&document)
+                .unwrap_or_else(|_| "{\"error\": \"serialization failed\"}".to_string())
+        }
     }
 }
 
@@ -80,7 +98,18 @@ pub fn markdown_table(headers: &[&str], rows: &[Vec<String>]) -> String {
 }
 
 fn escape_cell(value: &str) -> String {
-    value.replace('|', "\\|").replace('\n', " ")
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            // Backslashes must be escaped first; otherwise a value already
+            // containing `\|` would still terminate the table cell.
+            '\\' => escaped.push_str("\\\\"),
+            '|' => escaped.push_str("\\|"),
+            '\n' | '\r' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn render_markdown(snapshot: &HardwareSnapshot, i18n: I18n, units: UnitSystem) -> String {
@@ -937,6 +966,36 @@ fn yes_no(value: bool, i18n: I18n) -> &'static str {
     }
 }
 
+/// Splits one Markdown table row, honoring backslash-escaped `\|` and `\\`.
+fn split_table_row(line: &str) -> Vec<String> {
+    let inner = line
+        .trim()
+        .strip_prefix('|')
+        .unwrap_or(line.trim())
+        .strip_suffix('|')
+        .unwrap_or_else(|| line.trim().strip_prefix('|').unwrap_or(line.trim()));
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut characters = inner.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => match characters.peek().copied() {
+                Some('\\' | '|') => {
+                    cell.push(characters.next().expect("peeked character"));
+                }
+                _ => cell.push('\\'),
+            },
+            '|' => {
+                cells.push(cell.trim().to_string());
+                cell.clear();
+            }
+            other => cell.push(other),
+        }
+    }
+    cells.push(cell.trim().to_string());
+    cells
+}
+
 /// Converts exported Markdown into a tab separated plain text table.
 fn markdown_to_text(markdown: &str) -> String {
     let mut output = String::new();
@@ -946,14 +1005,7 @@ fn markdown_to_text(markdown: &str) -> String {
             continue;
         }
         if trimmed.starts_with('|') {
-            // escape_cell 把单元格内的 | 转义成 \|；先换成占位符再按未转义
-            // 的竖线切分，否则含 | 的设备名会被拆成错位的多列。
-            let protected = trimmed.replace("\\|", "\u{0}");
-            let cells: Vec<String> = protected
-                .trim_matches('|')
-                .split('|')
-                .map(|cell| cell.trim().replace('\u{0}', "|"))
-                .collect();
+            let cells = split_table_row(trimmed);
             output.push_str(&cells.join("\t"));
             output.push('\n');
             continue;
@@ -1020,5 +1072,48 @@ mod tests {
         assert_eq!(decoded.schema_version, snapshot.schema_version);
         assert_eq!(decoded.captured_at_unix_ms, 42);
         assert_eq!(decoded.elapsed_ms, 7);
+    }
+
+    #[test]
+    fn markdown_cells_escape_backslashes_and_round_trip() {
+        let table = markdown_table(
+            &["path", "note"],
+            &[vec![r"C:\tmp|dir".to_string(), r"a\b".to_string()]],
+        );
+        assert!(table.contains(r"C:\\tmp\|dir"), "table: {table}");
+        assert_eq!(markdown_to_text(&table), "path\tnote\nC:\\tmp|dir\ta\\b\n");
+    }
+
+    #[test]
+    fn json_export_sanitizes_non_finite_floats() {
+        let mut cpu = crate::device_query::cpu::CpuInfo {
+            global_usage_percent: f32::NAN,
+            load_average: Some([f64::NAN, 0.5, f64::INFINITY]),
+            ..Default::default()
+        };
+        cpu.cores.push(crate::device_query::cpu::CpuCore {
+            id: 0,
+            usage_percent: f32::INFINITY,
+            frequency_mhz: 3_600,
+        });
+        let snapshot = HardwareSnapshot {
+            cpu: Some(cpu),
+            ..Default::default()
+        };
+        let json = render(
+            &snapshot,
+            ExportFormat::Json,
+            I18n::new(crate::i18n::Language::English),
+            UnitSystem::Binary,
+        );
+        assert!(
+            !json.contains("\"error\""),
+            "unexpected error document: {json}"
+        );
+        let decoded: HardwareSnapshot = serde_json::from_str(&json).expect("sanitized JSON parses");
+        let cpu = decoded.cpu.expect("CPU section");
+        assert!(cpu.global_usage_percent.is_finite());
+        assert!(cpu.cores[0].usage_percent.is_finite());
+        assert!(cpu.load_average.is_none());
     }
 }

@@ -10,7 +10,7 @@ use crate::ui::theme;
 use crate::ui::widgets;
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
-    let Some(info) = state.snapshot.storage.clone() else {
+    let Some(info) = state.snapshot.storage.as_ref() else {
         widgets::empty(ui, i18n.t("storage.no_devices"));
         return;
     };
@@ -242,7 +242,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i18n: I18n) {
                         );
                     });
                     if let Some(used) = health.percentage_used {
-                        widgets::percent_bar(ui, i18n.t("storage.used"), used as f32);
+                        // SMART 的 percentage_used 是磨损度，不是容量占用；
+                        // 两个进度条都叫“已用”会让人误以为容量翻倍。
+                        widgets::percent_bar(ui, i18n.t("common.percentage_used"), used as f32);
                     }
                 }
                 widgets::warnings(ui, i18n, "storage-device-warnings", &device.warnings);

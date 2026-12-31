@@ -125,7 +125,9 @@ fn c_snippet(device: Option<&crate::device_query::vulkan::VulkanDevice>) -> Stri
         .unwrap_or("your GPU");
     format!(
         r#"#include <vulkan/vulkan.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(void) {{
     VkApplicationInfo app = {{0}};
@@ -141,9 +143,20 @@ int main(void) {{
     if (vkCreateInstance(&info, NULL, &instance) != VK_SUCCESS) return 1;
 
     uint32_t count = 0;
-    vkEnumeratePhysicalDevices(instance, &count, NULL);
+    if (vkEnumeratePhysicalDevices(instance, &count, NULL) != VK_SUCCESS || count == 0) {{
+        vkDestroyInstance(instance, NULL);
+        return 1;
+    }}
     VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
-    vkEnumeratePhysicalDevices(instance, &count, devices);
+    if (devices == NULL) {{
+        vkDestroyInstance(instance, NULL);
+        return 1;
+    }}
+    if (vkEnumeratePhysicalDevices(instance, &count, devices) != VK_SUCCESS) {{
+        free(devices);
+        vkDestroyInstance(instance, NULL);
+        return 1;
+    }}
 
     for (uint32_t i = 0; i < count; i++) {{
         VkPhysicalDeviceProperties props;

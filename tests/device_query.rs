@@ -263,8 +263,9 @@ async fn core_modules_return_structured_results() {
                 .is_none_or(|used| used <= 100)
     }));
 
-    let motherboard = motherboard.expect("motherboard query must succeed");
-    assert!(motherboard.vendor.is_some() || motherboard.name.is_some());
+    // 虚拟机和容器可能没有暴露 SMBIOS/DMI；这里只要求查询不失败，
+    // 主板厂商/型号是可选信息，不能作为所有机器的硬断言。
+    let _motherboard = motherboard.expect("motherboard query must return a structured result");
 
     let display = display.expect("display query must return a structured result");
     assert!(

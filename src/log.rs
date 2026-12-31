@@ -69,6 +69,12 @@ fn store() -> &'static Mutex<Store> {
 /// Configures the log file. `None` keeps the log in memory only.
 pub fn init(path: Option<PathBuf>) {
     let Some(path) = path else {
+        // 之前可能配置过日志文件；None 必须把文件目标解除，否则所谓的
+        // “仅内存”日志仍会继续写入旧路径。
+        if let Ok(mut store) = store().lock() {
+            store.path = None;
+            store.file = None;
+        }
         return;
     };
     if let Some(parent) = path.parent() {
