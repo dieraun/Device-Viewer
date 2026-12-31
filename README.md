@@ -6,7 +6,7 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
 
 [🇨🇳 中文](#中文) · [🇬🇧 English](#english)
 
-**当前版本 Current release: 1.5.0** · [发行说明 Release notes](RELEASE_NOTES_1.5.0.md)
+**当前版本 Current release: 1.6.0** · [发行说明 Release notes](RELEASE_NOTES_1.6.0.md)
 
 > 本项目采用 **MIT OR Apache-2.0 双许可**，是 OSI 认可的开源软件。你可以任选其一使用、修改、分发，包括商业用途与闭源集成；只需保留版权声明与许可文本。详见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
 
@@ -45,6 +45,8 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
 - **📸 快照对比**：将某次硬件状态保存为 `.dvsnap`，后续可与当前状态或另一份快照逐字段比较，突出新增、移除与变化项。
 - **📤 多格式导出**：支持 TXT、Markdown、JSON 与自包含 HTML 报告（内嵌样式、可离线打印），以及 Markdown 表格复制与导出预览。
 - **📈 实时趋势与健康摘要**：概览页显示最近 120 秒 CPU/内存曲线与最小/平均/最大值，可一键导出 CSV；自动汇总 SMART 失败、坏块、SSD 磨损、温度阈值与内存压力提示。
+- **🎨 内嵌字体**：默认界面使用内置 Inter Medium，数字、代码与标识符使用内置 JetBrains Mono Medium，跨平台排版一致；中文自动回退系统 CJK 字体，自定义字体缺失时回退内置字体。
+- **💾 可靠的持久化**：配置、快照、元数据与导出统一原子写入；配置暂时无法写入时指数退避并只记录一次警告，Windows 下可安全替换被标记为只读的配置文件。
 - **🧰 开发者工具**：内置 Vulkan 设备信息、扩展说明、C/Rust 代码片段与内部日志查看器。
 - **🌐 中英双语与明暗主题**：界面文本、导出内容与设置项均支持中文/英文；主题可持久化。
 - **💼 便携模式**：配置、快照与日志可全部保存在可执行文件旁，适合 U 盘、离线环境与受控工作站。
@@ -142,6 +144,7 @@ Rust · eframe/egui · 异步并行采集 · GUI + CLI · Windows / Linux / macO
 - 常规 C/C++ 构建工具与系统图形开发库。
 - 可选：`smartctl`（更完整的存储健康信息）、`nvidia-smi`（NVIDIA 温度）。
 - 可选：Vulkan Loader、OpenCL ICD、OpenVX SDK，取决于启用的特性。
+- 界面字体已内嵌（Inter Medium / JetBrains Mono Medium），无需单独安装。
 
 **运行 GUI**
 
@@ -159,6 +162,12 @@ cargo run --release -- --cli --only cpu,memory,storage --out hardware.md
 
 ```bash
 cargo run --release -- --out hardware.json
+```
+
+**导出独立 HTML 报告**
+
+```bash
+cargo run --release -- --out hardware.html
 ```
 
 **从已有快照重新导出**
@@ -199,7 +208,7 @@ OPTIONS:
 
 - 不提供批处理参数时启动 GUI。
 - `--only` 只保留指定模块；`system` 会在选择 `network` 或 `audio` 时自动保留。
-- 输出格式由扩展名决定：`.txt`、`.md`、`.json`。
+- 输出格式由扩展名决定：`.txt`、`.md`/`.markdown`、`.json`、`.html`/`.htm`；`--out -` 将纯文本报告写到标准输出。
 - 未知模块、缺失参数或无法写入文件时返回非零退出码。
 
 ### 特性开关
@@ -259,6 +268,8 @@ cargo test --no-default-features
 
 许可授予以所选协议原文为准；著作权归属、商标与第三方组件说明见 [LEGAL_STATEMENT.md](LEGAL_STATEMENT.md)。
 
+界面内嵌的 Inter Medium 与 JetBrains Mono Medium 采用 **SIL Open Font License 1.1**，许可全文见 [LICENSE-Inter.txt](assets/fonts/LICENSE-Inter.txt) 与 [LICENSE-JetBrainsMono.txt](assets/fonts/LICENSE-JetBrainsMono.txt)；系统 CJK 回退字体不随程序分发，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
 ### 免责声明
 
 本软件按“现状”提供，不保证硬件信息、SMART 数据、传感器读数或兼容性完全准确。详细免责条款见 [DISCLAIMER.md](DISCLAIMER.md)。
@@ -303,6 +314,8 @@ The project keeps **hardware collection** and **presentation** strictly separate
 - **📸 Snapshot comparison** — save a `.dvsnap`, then diff it against the current state or another snapshot with added/removed/changed highlighting.
 - **📤 Multi-format export** — TXT, Markdown, JSON, and a self-contained printable HTML report, with preview and Markdown table copy.
 - **📈 Live trends & health summary** — the overview shows the last 120 seconds of CPU/memory activity with min/avg/max statistics and CSV export, plus a summary of SMART failure, bad blocks, SSD wear, temperature limits, and memory pressure.
+- **🎨 Bundled fonts** — Inter Medium drives the interface and JetBrains Mono Medium renders numerals, code, and identifiers for consistent typography across platforms. Chinese falls back to system CJK fonts, and a missing custom font falls back to the bundled stack.
+- **💾 Resilient persistence** — configuration, snapshots, metadata, and exports are written atomically. Failed config saves back off exponentially and log each distinct error once, and read-only config files can be replaced safely on Windows.
 - **🧰 Developer tools** — Vulkan device details, extension descriptions, C/Rust snippets, and an internal log viewer.
 - **🌐 Bilingual UI** — Chinese and English, including exported reports; dark and light themes.
 - **💼 Portable mode** — keep configuration, snapshots, and logs beside the executable for USB drives and offline workstations.
@@ -331,6 +344,7 @@ The project keeps **hardware collection** and **presentation** strictly separate
 | Audio | Audio endpoints and vendors |
 | Bandwidth | Local memory read, write and copy samples |
 | Checklist | Capability availability, permission state, warnings and failures |
+| Health summary | SMART status, bad blocks, SSD wear, temperature thresholds, and memory pressure |
 
 > What can be observed depends on the operating system, drivers, firmware, device permissions, and virtualization. Device Viewer presents as much as the environment exposes; partial fields on some devices are normal and do not indicate a program defect.
 
@@ -374,7 +388,7 @@ Field coverage differs by platform. SMART requires `smartctl`, NVIDIA temperatur
 
 ### Quick Start
 
-Requirements: Rust 1.100+ (edition 2024), standard C/C++ build tools, and the platform graphics development libraries. Optional: `smartctl`, `nvidia-smi`, Vulkan Loader, OpenCL ICD, OpenVX SDK.
+Requirements: Rust 1.100+ (edition 2024), standard C/C++ build tools, and the platform graphics development libraries. Optional: `smartctl`, `nvidia-smi`, Vulkan Loader, OpenCL ICD, OpenVX SDK. Interface fonts (Inter Medium and JetBrains Mono Medium) are bundled; no separate font installation is required.
 
 ```bash
 # GUI
@@ -420,7 +434,7 @@ OPTIONS:
     -h, --help            Print this help.
 ```
 
-The GUI starts when no batch option is supplied. The `--only` flag retains only the named modules; `system` is kept automatically when `network` or `audio` is selected. Output format follows the extension (`.txt`, `.md`, `.json`). Unknown modules, missing values, or write failures return a non-zero exit code.
+The GUI starts when no batch option is supplied. The `--only` flag retains only the named modules; `system` is kept automatically when `network` or `audio` is selected. Output format follows the extension (`.txt`, `.md`/`.markdown`, `.json`, `.html`/`.htm`); `--out -` writes the plain-text report to standard output. Unknown modules, missing values, or write failures return a non-zero exit code.
 
 ### Feature Flags
 
@@ -468,6 +482,8 @@ Licensed under either of
 - MIT License ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
+
+The bundled Inter Medium and JetBrains Mono Medium fonts are licensed under the **SIL Open Font License 1.1**; full texts are in [LICENSE-Inter.txt](assets/fonts/LICENSE-Inter.txt) and [LICENSE-JetBrainsMono.txt](assets/fonts/LICENSE-JetBrainsMono.txt). System CJK fallback fonts are not distributed with the application; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 #### Contribution
 

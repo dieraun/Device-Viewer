@@ -24,6 +24,8 @@ DeviceViewer-<platform>-<arch>-<version>
 - 可执行文件 `DeviceViewer`（Windows 为 `DeviceViewer.exe`）
 - `LICENSE-MIT`
 - `LICENSE-APACHE`
+- `LICENSE-Inter.txt`（内嵌 Inter Medium 字体的 SIL OFL 1.1 许可全文）
+- `LICENSE-JetBrainsMono.txt`（内嵌 JetBrains Mono Medium 字体的 SIL OFL 1.1 许可全文）
 - `LEGAL_STATEMENT.md`
 - `PRIVACY.md`
 - `DISCLAIMER.md`
@@ -47,6 +49,7 @@ DeviceViewer-<platform>-<arch>-<version>
 ### 2.2 运行前置依赖
 
 - **Microsoft Visual C++ 2015-2022 Redistributable (x64)**。Rust MSVC 默认使用动态 CRT，缺少运行库时会出现 `VCRUNTIME140.dll` / `MSVCP140.dll` 缺失。
+- **界面字体已内嵌**：Inter Medium（西文界面）与 JetBrains Mono Medium（数字、代码与标识符）随可执行文件分发，无需安装；中文回退到系统自带的微软雅黑、黑体或宋体。
 - 显示与 GPU 面板：
   - OpenGL 3.3 以上的显卡驱动（eframe/egui 的默认 glow 后端）。
   - Vulkan 面板需要系统安装 Vulkan Loader（`vulkan-1.dll`）和厂商 ICD；未安装时该面板显示为不可用，不影响其他页面。
@@ -182,12 +185,13 @@ cargo build --release --target x86_64-unknown-linux-musl \
 ```bash
 DeviceViewer --cli --out report.json
 DeviceViewer --cli --only cpu,memory,pcie --out report.md
+DeviceViewer --cli --out report.html
 DeviceViewer --cli --snapshot report.json --out report.txt
 DeviceViewer --cli --quiet --out report.json
 DeviceViewer --completions bash
 ```
 
-- `--out` 根据扩展名推断 TXT / Markdown / JSON。
+- `--out` 根据扩展名推断 TXT / Markdown / JSON / HTML（`.html` 或 `.htm` 生成单文件、无脚本的自包含报告）；`--out -` 将纯文本报告写到标准输出。
 - `--only` 接受逗号分隔的模块名；未知模块会直接报错退出。
 - `--snapshot` 读取已有快照并重新导出，不重新采集。
 - `--quiet` 抑制非错误输出，适合脚本。
@@ -262,6 +266,6 @@ tar -xzf DeviceViewer-linux-x86_64-<version>.tar.gz
 
 本项目采用 MIT OR Apache-2.0 双许可，是 OSI 认可的开源软件。完整条款见包内 `LICENSE-MIT`、`LICENSE-APACHE`，免责声明见 `DISCLAIMER.md`，隐私说明见 `PRIVACY.md`。
 
-著作权归属、商标与第三方组件说明见包内 `LEGAL_STATEMENT.md`。
+著作权归属、商标与第三方组件说明见包内 `LEGAL_STATEMENT.md` 与 `THIRD_PARTY_NOTICES.md`。程序内嵌的 Inter Medium 与 JetBrains Mono Medium 采用 SIL Open Font License 1.1，许可全文随包提供于 `LICENSE-Inter.txt` 与 `LICENSE-JetBrainsMono.txt`；系统 CJK 回退字体不随包分发。
 
 程序纯本地运行，不上传硬件信息、快照、日志或使用统计。分享快照前请自行检查其中可能包含的主机名、序列号、MAC 地址、IP 地址等设备标识。

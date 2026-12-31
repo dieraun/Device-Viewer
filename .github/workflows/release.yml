@@ -87,7 +87,7 @@ jobs:
           $stage = Join-Path "dist" $name
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/$env:TARGET/release/device-viewer.exe" (Join-Path $stage "DeviceViewer.exe")
-          Copy-Item -Path "LICENSE-MIT", "LICENSE-APACHE", "LEGAL_STATEMENT.md", "PRIVACY.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "packaging/README_PACKAGE.md" -Destination $stage
+          Copy-Item -Path "LICENSE-MIT", "LICENSE-APACHE", "LEGAL_STATEMENT.md", "PRIVACY.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "packaging/README_PACKAGE.md", "assets/fonts/LICENSE-Inter.txt", "assets/fonts/LICENSE-JetBrainsMono.txt" -Destination $stage
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$name.zip").Hash.ToLowerInvariant()
           "$hash  $name.zip" | Set-Content -Encoding ascii "dist/$name.zip.sha256"
@@ -171,7 +171,7 @@ jobs:
           stage="dist/${name}"
           mkdir -p "${stage}"
           cp "target/${TARGET}/release/device-viewer" "${stage}/DeviceViewer"
-          cp LICENSE-MIT LICENSE-APACHE LEGAL_STATEMENT.md PRIVACY.md DISCLAIMER.md THIRD_PARTY_NOTICES.md packaging/README_PACKAGE.md "${stage}/"
+          cp LICENSE-MIT LICENSE-APACHE LEGAL_STATEMENT.md PRIVACY.md DISCLAIMER.md THIRD_PARTY_NOTICES.md packaging/README_PACKAGE.md assets/fonts/LICENSE-Inter.txt assets/fonts/LICENSE-JetBrainsMono.txt "${stage}/"
           chmod +x "${stage}/DeviceViewer"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
@@ -243,7 +243,7 @@ jobs:
           stage="dist/${name}"
           mkdir -p "${stage}"
           cp "target/${TARGET}/release/device-viewer" "${stage}/DeviceViewer"
-          cp LICENSE-MIT LICENSE-APACHE LEGAL_STATEMENT.md PRIVACY.md DISCLAIMER.md THIRD_PARTY_NOTICES.md packaging/README_PACKAGE.md "${stage}/"
+          cp LICENSE-MIT LICENSE-APACHE LEGAL_STATEMENT.md PRIVACY.md DISCLAIMER.md THIRD_PARTY_NOTICES.md packaging/README_PACKAGE.md assets/fonts/LICENSE-Inter.txt assets/fonts/LICENSE-JetBrainsMono.txt "${stage}/"
           chmod +x "${stage}/DeviceViewer"
           cat > "${stage}/SIGNING_AND_NOTARIZATION.txt" <<'EOF'
           Device Viewer macOS package
